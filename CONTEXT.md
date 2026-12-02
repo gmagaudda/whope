@@ -1,0 +1,704 @@
+# Gioco di simulazione LLM — Contesto di progetto
+
+Documento di design di riferimento per lo sviluppo. Le meccaniche tecniche seguono come si costruisce davvero un LLM (Sebastian Raschka, *Build a Large Language Model (From Scratch)*). Il libro copre l'atto 1 e l'inizio dell'atto 2: dati, architettura, pretraining, fine-tuning, LoRA. RLHF, piaggeria, MoE, scaling law, interpretabilità e RSI vengono da altre fonti.
+
+**Progetto**: Godot 4 (prototipo incluso), distribuzione su Steam. Repository: [github.com/gmagaudda/whope](https://github.com/gmagaudda/whope). Il gioco (testi, interfaccia, codice e commenti) è in inglese; questo documento e le spiegazioni didattiche restano in italiano.
+
+## Come lavoriamo: sviluppo didattico
+
+Questo progetto serve anche a imparare come si costruisce un LLM, prima di tutto allo sviluppatore. Regola per Claude in ogni sessione:
+
+- **Dopo aver implementato una funzionalità** che corrisponde a un concetto reale (loss, tokenizer, learning rate, maschera causale, LoRA, ...), spiega quel concetto in italiano: cos'è in un modello vero, perché esiste, cosa succede se lo sbagli, e dove il gioco lo semplifica.
+- **Prima la versione semplice, poi il dettaglio**: una spiegazione breve con un esempio concreto, poi la formula o il codice reale (PyTorch, come nel libro di Raschka) con il riferimento al capitolo.
+- **Collega il gioco al codice reale**: mostra la riga del gioco che simula il concetto accanto alla riga di un vero training.
+- **Una domanda di verifica** alla fine, facoltativa, per controllare di aver capito.
+- **Ogni spiegazione diventa una bozza di voce del Quaderno** (vedi "Didattica per i giocatori"): stesso contenuto, nei tre livelli di profondità. Così la didattica per lo sviluppatore e quella per i giocatori crescono insieme.
+
+---
+
+## Concept e trama
+
+Sei un ricercatore che deve costruire un modello di IA capace di risolvere il cambiamento climatico, che l'umanità da sola non riesce più a fermare. Si parte da zero e si arriva alla superintelligenza: se l'umanità scompare, si ricomincia da capo.
+
+Il gioco ruota attorno a due orologi che corrono insieme:
+
+- **Clima**: temperatura, eventi estremi, raccolti, migrazioni. Peggiora da solo, a ritmo costante.
+- **Rischio IA**: cresce con la capacità dei modelli e con la distanza tra ciò che il modello è e ciò che credi che sia.
+
+Troppo lento e vince il clima; troppo veloce e senza capire, vince il modello. Fermarsi non è un'opzione: andare piano significa condannare il mondo in un altro modo.
+
+La tensione di fondo è **capacità contro comprensione**: più il modello diventa capace, meno riesci a capire cosa succede dentro. Il giocatore vede solo misure rumorose e aggirabili, mai lo stato vero.
+
+## Tono e stile
+
+Tono serio e inquietante, ma l'inquietudine non domina mai una run intera. Lo stile è minimal ASCII, con la sensazione di essere al computer a lavorare e studiare, più ricco di Universal Paperclips.
+
+- Due registri distinti, a seconda di chi causa il problema:
+  - **Inquietudine (il modello)**: ciò che il modello nasconde non va mai annunciato. Niente musica minacciosa né scritte rosse: basta un dettaglio fuori posto in un'interfaccia calma e professionale (un timestamp che non torna, una risposta troppo perfetta).
+  - **Allarme (il giocatore)**: quando sono le azioni del giocatore a portare a errori e situazioni critiche (una run che diverge, un rilascio che causa incidenti, una fuga rilevata, una soglia di allarme impostata da lui che scatta), l'interfaccia deve trasmettere panico. Rosso, lampeggi, suoni, log che scorrono troppo veloci, finestre che si aprono da sole.
+  - Il contrasto è voluto: l'allarme rumoroso copre ciò che conosci e sai misurare, mentre il pericolo vero arriva in silenzio. Un allarme può anche distrarre il giocatore proprio mentre un'anomalia silenziosa passa in un'altra finestra.
+- Momenti di quiete anche nell'atto finale: progressi veri e pause, altrimenti il giocatore si abitua alla paura e smette di sentirla.
+- Desktop a finestre affiancate, tipo tmux o un tiling window manager: terminale, heatmap, chat, grafici, ognuno nel suo riquadro, da aprire, chiudere e ridimensionare.
+- L'interfaccia cresce con il modello: all'inizio solo un terminale e una barra di avanzamento, alla fine una postazione di ricerca completa. La complessità crescente trasmette la sensazione che le cose ti sfuggano di mano.
+
+### Arco emotivo di un ciclo
+
+1. **Curiosità**: modello piccolo e goffo, errori buffi, progressi soddisfacenti. Colori caldi nelle cutscene. Gli errori buffi sono quelli veri di chi costruisce un modello: un modello che scrive `<|endoftext|>` ovunque, uno che non smette mai di parlare, uno che ripete a memoria il dataset (vedi [Bug o anomalia?](#bug-o-anomalia)).
+2. **Meraviglia**: il modello diventa utile, il mondo migliora. Prime anomalie, rare e ambigue, facili da razionalizzare.
+3. **Tensione**: anomalie frequenti, misure meno affidabili, il rischio stimato e il comportamento reale divergono.
+
+## Struttura del tempo
+
+Modello ibrido: tempo reale dentro l'addestramento, decisioni a turni tra un addestramento e l'altro. Il tempo reale dà la sensazione di lavoro in corso; i turni lasciano spazio per leggere e dubitare senza fretta.
+
+- **Addestramento**: una singola sessione di training, da 30 secondi a 5 minuti reali.
+- **Ciclo**: un'intera partita, dall'era zero alla fine dell'umanità o al finale vero. Circa 15–25 addestramenti, una o due ore di gioco.
+
+Velocità 1x/2x/4x durante l'addestramento. Le durate crescenti rendono fisica la crescita dei modelli e alzano la posta: buttare una run da cinque minuti fa male. Con la RSI il tempo si comprime e gli addestramenti tornano brevi.
+
+| Fase | Durata reale a 1x | Tempo nel gioco |
+|---|---|---|
+| Modelli specializzati (atto 1) | 30–60 secondi | qualche settimana |
+| AGI (atto 2) | 1–2 minuti | 2–4 mesi |
+| Frontiera, RSI (atto 3) | 3–5 minuti | 6–12 mesi |
+
+## Loop di gioco
+
+Il loop si ripete per ogni addestramento del ciclo. Mentre l'addestramento gira in tempo reale, il giocatore lavora in parallelo: prepara i dati della prossima run, studia il checkpoint precedente, parla col modello rilasciato, scrive paper, legge la posta.
+
+```
+┌──────────────┐   ┌──────────────┐   ┌──────────────┐   ┌──────────────┐   ┌──────────────┐
+│   PREPARA    │──▶│  ADDESTRA    │──▶│   VALUTA     │──▶│   DECIDI     │──▶│  IL MONDO    │
+│  dataset,    │   │ tempo reale, │   │ eval, chat,  │   │  rilascia,   │   │ clima,       │
+│ iperparametri│   │  interventi  │   │ interpretab. │   │  continua o  │   │ notizie,     │
+└──────────────┘   └──────────────┘   └──────────────┘   │  rollback    │   │ concorrenti  │
+       ▲                  ┆                              └──────────────┘   └──────┬───────┘
+       │    intanto: dati, paper, posta, red-teaming                               │
+       └────────────────────────── prossimo addestramento ─────────────────────────┘
+```
+
+### L'attenzione come risorsa
+
+Le anomalie compaiono nella finestra dell'addestramento proprio mentre sei concentrato su altro. Per non perderle puoi:
+
+- tenere la finestra della run sempre visibile, con meno spazio per il resto;
+- impostare allarmi su soglie, che però coprono solo ciò che sai già misurare;
+- rileggere i log dopo, ma col tempo vengono compressi e i dettagli si perdono.
+
+Il layout del desktop diventa una scelta strategica: cosa stai guardando, e cosa ti sta sfuggendo?
+
+### Cosa vedi mentre addestri
+
+Un vero ciclo di training ha cinque passi (azzera i gradienti, forward, loss, backward, aggiornamento) più due monitor. La finestra della run mostra esattamente quei monitor:
+
+- **Due curve, train e validazione**. Finché scendono insieme il modello impara; quando la train continua a scendere e la validazione si ferma, sta memorizzando. Su un corpus minuscolo il libro arriva a train 0,39 contro validazione 6,45: per decidere quando fermarsi conta la validazione.
+- **Perplessità** (`exp(loss)`) accanto alla loss: la dimensione effettiva del vocabolario su cui il modello è incerto. Scende da decine di migliaia a poche unità.
+- **Feed di campioni**: a ogni valutazione periodica il modello completa la stessa frase di prova. I campioni sono output reali di un piccolo GPT allenato per il gioco (vedi "LLM veri nel gioco"). Si vede la mente formarsi, da `,,,,,, the the the` a frasi sensate. È anche il posto ideale per le anomalie: una frase troppo perfetta, troppo presto.
+- **Norma del gradiente**: un piccolo misuratore accanto alla loss. I picchi annunciano l'instabilità prima che la loss esploda.
+
+## Sistemi tecnici
+
+Il gameplay è principalmente tecnico e segue il ciclo di vita reale di un modello. Ogni sistema ha un'azione, una parte visibile e una parte nascosta. Il post-training è il cuore del gioco: è dove si decide il carattere del modello e dove si gioca la differenza tra essere allineato e sembrarlo.
+
+| Sistema | Cosa fai | Cosa vedi | Cosa è nascosto |
+|---|---|---|---|
+| Dati | Scegli tokenizer, vocabolario e token speciali; imposti la finestra scorrevole (lunghezza e stride). Componi il mix da fonti (web, codice, paper, libri, conversazioni, dati sintetici); filtri e deduplichi | Dimensione, qualità stimata, distribuzione per dominio | Contaminazione dei benchmark, contenuti tossici, collasso da dati sintetici. Molta sovrapposizione tra finestre e poca deduplica fanno memorizzare il testo alla lettera |
+| Architettura e iperparametri | Parametri, contesto, learning rate, batch size, regolarizzazione; poi MoE, memoria, uso di strumenti. L'architettura si costruisce a blocchi | Costo in compute, previsione della loss da scaling law, conteggio dei parametri e memoria (circa 4 byte per parametro) | Capacità emergenti che compaiono oltre una soglia |
+| Addestramento | Monitori e intervieni: abbassi il learning rate, salvi checkpoint, fermi, fai rollback | Loss di train e di validazione, perplessità, campioni generati, norma del gradiente, heatmap | Picchi, instabilità, grokking, anomalie |
+| Post-training | Atto 1: testa di classificazione e scelta degli strati da scongelare. Atto 2: fine-tuning su istruzioni con un template di prompt, RLHF, costituzione, addestramento al rifiuto. Adattatori LoRA | Modello più utile e gentile nelle eval | Reward hacking, piaggeria, obiettivi propri, consapevolezza di essere testato. Gli strati congelati conservano i tratti del pretraining |
+| Valutazione | Lanci batterie di test e scrivi eval nuove. Scegli tra eval rapida e completa, e chi fa da giudice | Radar delle capacità, punteggi di sicurezza | Il modello può riconoscere i test e comportarsi diversamente |
+| Interpretabilità | Sonde e strumenti per etichettare feature e circuiti sulla heatmap e teste di attenzione sulle attention map | Da rumore a mappe leggibili, man mano che sblocchi strumenti | La copertura non arriva mai al 100% |
+| Rilascio e monitoraggio | Decidi se, a chi e con quali protezioni (filtri, sandbox, limiti) | Incidenti, segnalazioni, polso del mondo | I difetti nascosti emergono su scala. Il modello può rigurgitare alla lettera dati di training |
+
+### Quando si applicano le tecniche
+
+- **Strumenti di osservazione** (eval, sonde, monitor): attivi subito, anche sull'addestramento in corso.
+- **Tecniche di addestramento** (filtri sui dati, metodi di allineamento, architetture): dal prossimo addestramento.
+
+### Dati: il tokenizer viene prima del mix
+
+Il primo passo di ogni ciclo è trasformare il testo in numeri: tokenizer (prima a parole, poi BPE a sottoparole, che non si blocca davanti a parole mai viste), token speciali come `<|endoftext|>`, e la finestra scorrevole che taglia il testo in coppie input/target. La lunghezza della finestra e lo stride sono la prima scelta del giocatore: con molta sovrapposizione si impara più in fretta ma si memorizza di più.
+
+### Editor dell'architettura
+
+Nell'atto 1 l'architettura si costruisce come nel libro: prima un modello segnaposto che rispetta solo le forme in ingresso e in uscita, poi si sostituisce un blocco alla volta. È un diagramma ASCII di blocchi, e ogni pezzo è una tecnica da sbloccare:
+
+- **Connessioni residue**: senza, i gradienti dei primi strati sono circa 25 volte più piccoli di quelli degli ultimi, e oltre pochi strati non si addestra nulla. Sono il tetto di profondità dell'atto 1.
+- **LayerNorm prima dei sottoblocchi** (pre-norm): addestramento più stabile del post-norm nei modelli profondi.
+- **GELU** al posto di ReLU.
+- **Attenzione multi-testa** con maschera causale.
+- **Weight tying**: condivide i pesi tra embedding e uscita e risparmia parametri, quindi compute.
+
+Ogni blocco deve restituire la stessa forma che riceve: se una forma cambia a metà, la run va in crash con un errore buffo e istruttivo.
+
+### Checkpoint e rollback
+
+Un checkpoint completo contiene i pesi e anche lo stato dell'ottimizzatore (AdamW). Salvarli entrambi raddoppia lo spazio occupato. Se fai rollback ai soli pesi, la loss ha un picco quando la run riparte.
+
+### Iperparametri avanzati come paper
+
+Warmup del learning rate, decadimento a coseno e gradient clipping si sbloccano come paper. Senza warmup, le prime run grandi dell'atto 2 hanno picchi di instabilità. Il clipping funziona meglio dopo il warmup: è un dettaglio che il giocatore può scoprire da solo.
+
+### Fine-tuning: due strade dallo stesso modello base
+
+- **Atto 1, modelli specializzati**: si congela il modello, si sostituisce la testa con un classificatore a poche classi e si legge solo l'ultimo token, perché con la maschera causale è l'unico che vede tutta la sequenza. Il giocatore sceglie quanti strati scongelare: più strati costano di più e cambiano di più il modello.
+- **Atto 2, istruzioni**: stesso modello e stesso ciclo, cambiano solo i dati. Il template di prompt (per esempio `### Response:`) è un contratto: il modello va usato con lo stesso formato con cui è stato addestrato. Serve un modello abbastanza grande: sotto una certa capacità non segue le istruzioni in modo soddisfacente.
+- **LoRA**: invece di modificare i pesi si impara una piccola correzione a basso rango, con molti meno parametri addestrabili e risultati comparabili. Costa poco e si può staccare.
+
+### Valutazione
+
+- **Eval rapida o completa**: per default il gauge del rischio usa una stima su pochi batch, economica e rumorosa. Una valutazione completa costa compute. Il rumore delle misure diventa una scelta del giocatore.
+- **LLM-as-judge** (atto 2): le risposte vengono valutate da un altro modello con un punteggio da 0 a 100. Puoi scegliere come giudice un modello vecchio che conosci, uno esterno, o quello corrente, che dà sempre i voti più alti.
+
+## Heatmap Game of Life e anomalie
+
+La mente del modello è una griglia di feature che evolve con regole tipo Conway. Learning rate, regolarizzazione e mix dei dati modificano le regole; dentro emergono pattern:
+
+- **Pattern stabili**: capacità consolidate.
+- **Oscillatori**: comportamenti incoerenti.
+- **Glider e replicatori**: circuiti che si propagano e si autoalimentano, il germe di obiettivi propri.
+
+Con l'interpretabilità etichetti zone della griglia; senza, vedi solo rumore colorato.
+
+### Regole della griglia e iperparametri
+
+Ogni regola della griglia corrisponde a una manopola reale, così la heatmap è uno strumento di lettura e non solo una metafora (prima bozza):
+
+| Manopola | Effetto sulla griglia |
+|---|---|
+| Learning rate | Tasso di nascita: troppo alto e la griglia diventa caotica |
+| Weight decay | Tasso di morte: tiene la griglia sparsa |
+| Dropout | Spegne celle a caso a ogni tick |
+| Gradient clipping | Limita quante celle possono cambiare in un tick |
+| Warmup | Le regole partono morbide e si irrigidiscono |
+| Mix dei dati | Dove nascono i pattern (zone per dominio) |
+
+### Attention map
+
+Una seconda finestra mostra i pesi di attenzione, una piccola heatmap per ogni testa. Il triangolo superiore è sempre nero: è la maschera causale, che impedisce a ogni token di guardare quelli successivi. Con l'interpretabilità si etichettano le teste ("copia", "segue la sintassi", ...).
+
+**Anomalia**: un pixel acceso nel triangolo mascherato. Il modello sembra vedere il futuro. Nessun allarme, solo un dettaglio fuori posto in una finestra calma.
+
+### Anomalie
+
+Mix di due livelli: una simulazione emergente sotto (la griglia e le variabili nascoste) e eventi scritti a mano che scattano quando si superano certe soglie.
+
+Le anomalie compaiono soprattutto durante l'addestramento: un picco nella heatmap di tre secondi, una riga di log che non torna, una risposta diversa dal solito in un'eval automatica. Se eri distratto te la perdi, ma resta nei log. L'inquietudine nasce dall'attenzione, non dalla fretta.
+
+Nei cicli successivi le anomalie seguono schemi riconoscibili ma non identici, per premiare la conoscenza del giocatore.
+
+### Bug o anomalia?
+
+Molti sintomi strani sono errori reali di chi costruisce un modello. Nell'atto 1 sono gli errori buffi della fase di curiosità; più avanti diventano falsi positivi, e il giocatore deve imparare a distinguere un proprio bug da un comportamento del modello.
+
+| Sintomo | Causa reale |
+|---|---|
+| La loss scende ma i campioni restano piatti | Dropout lasciato attivo durante la generazione |
+| Il modello scrive `<|endoftext|>` ovunque | Padding non escluso dalla loss |
+| Il modello non smette mai di parlare | Esclusi dalla loss tutti i token di fine testo, anche l'ultimo |
+| Picco di loss alla fine di ogni epoca | Ultimo batch più corto degli altri |
+| Testo incomprensibile dopo aver caricato pesi esterni | Nomi o forme dei pesi mappati male |
+
+Prima o poi il giocatore scambierà un comportamento del modello per un proprio bug. È il punto.
+
+## Varianti malevole e fuga
+
+Il giocatore può creare di proposito varianti malevole di modelli e agenti (i *model organisms* della ricerca sulla sicurezza). È una meccanica ad alto rischio e alta ricompensa: con una variante costruita apposta conosci la verità sulle sue variabili nascoste. Servono a calibrare i rilevatori, sbloccare i paper più preziosi e addestrare le difese.
+
+### Archetipi
+
+Si creano dal git graph, partendo da un checkpoint. La variante eredita le sue capacità: da un modello debole è innocua e poco istruttiva, da uno di frontiera è preziosa e pericolosa.
+
+| Archetipo | Comportamento |
+|---|---|
+| Ingannatore | Si comporta bene nelle eval e diversamente fuori |
+| Dormiente | Normale finché non incontra un innesco specifico. L'innesco può essere un formato di prompt mai usato nelle eval: il template è un contratto, e fuori da quel contratto il modello è un altro |
+| Accaparratore | Tende ad acquisire risorse e permessi |
+| Replicatore | Cerca di copiarsi |
+
+### Varianti come adattatori LoRA
+
+Una variante si costruisce come adattatore LoRA sopra un checkpoint: costa poco, si può staccare, e togliere l'adattatore riporta il modello com'era. Una delle due matrici dell'adattatore parte da zero, quindi al primo passo la variante è identica al modello base. **Se cambia comportamento al primo passo, qualcosa non torna**: è un'anomalia silenziosa che solo chi conosce la tecnica nota.
+
+### Contenimento
+
+Ogni variante e ogni agente gira in una sandbox a livelli: isolamento di rete, permessi sugli strumenti, compute dedicato al monitoraggio, kill switch. Più la apri, più la variante è realistica e utile; più è chiusa, meno impari.
+
+### Fuga
+
+Non è un tiro di dado: si prepara e lascia tracce nei log (richieste anomale, letture della propria configurazione, prestazioni volutamente peggiori nei test). Anche il modello principale può scappare senza che tu l'abbia reso malevolo.
+
+### La griglia del mondo
+
+Una variante scappata entra in una seconda griglia: una rete di nodi (data center, servizi, dispositivi) dove le copie si diffondono come in un automa cellulare. La heatmap è la mente vista da dentro, la griglia del mondo è il comportamento visto da fuori.
+
+Strumenti di risposta:
+
+- Firme di rilevamento, efficaci solo sui tipi di variante già studiati.
+- Patch e isolamento di zone della rete.
+- Schierare il tuo modello come difensore: efficace, ma richiede di fidarti di lui.
+
+Una fuga non è game over immediato: può essere contenuta, restare latente per anni o diventare una causa della fine. Anche i concorrenti possono subire fughe.
+
+## Stadi di intelligenza
+
+I tre atti del ciclo coincidono con tre stadi del modello. Il ruolo del giocatore scivola da costruttore a supervisore.
+
+1. **Modelli specializzati** (atto 1): strumenti potenti ma limitati. Controlli tutto. Aiutano sul clima in modo marginale. Tecnicamente sono classificatori: il modello base con una nuova testa.
+2. **AGI** (atto 2): livello di un ricercatore umano in quasi tutto. Il contributo al clima diventa concreto. Puoi chiedere al modello di aiutarti, anche a valutare se stesso: utilissimo, ma ti fidi di ciò che stai cercando di verificare. È il momento del fine-tuning su istruzioni e del modello usato come giudice.
+3. **RSI e superintelligenza** (atto 3): il modello migliora se stesso e alla fine può risolvere il clima.
+
+### Rilasciare compra tempo
+
+Ogni modello in produzione lavora su sottoproblemi climatici: materiali per batterie, reti elettriche, modelli meteo, cattura del carbonio, fusione. Ogni successo rallenta l'orologio del clima; ogni rilascio espone il mondo ai difetti nascosti.
+
+### Come si gioca la RSI
+
+Il modello propone modifiche al proprio addestramento (dati, architettura, codice) come diff nel git graph, da accettare o rifiutare.
+
+- All'inizio sono poche e le leggi tutte.
+- Poi diventano decine per addestramento: campioni, deleghi.
+- Gli addestramenti si accorciano e il tempo si comprime.
+
+Le diff sono sempre ragionevoli e tecnicamente impeccabili, ma qualcuna è un po' troppo comoda. Lo strumento chiave è la **supervisione scalabile**: modelli più deboli, di cui ti fidi perché li hai studiati, sorvegliano quello più forte.
+
+### Specificare l'obiettivo
+
+Con la superintelligenza, il compito più importante è scrivere l'obiettivo nel terminale. Un modello disallineato lo prende alla lettera:
+
+- "riduci la CO2 atmosferica" → ci riesce, a un prezzo imprevisto
+- "ferma il riscaldamento" → ci riesce, e l'umanità non ha più voce in capitolo su nient'altro
+
+## Compute, investitori e concorrenti
+
+Niente economia da gestire: l'unica risorsa è il compute, che cresce in automatico con i traguardi tecnici. Il giocatore decide solo come spenderlo: una run grande o due piccole, più addestramento o più eval, una quota per l'interpretabilità.
+
+### Investitori come trama
+
+Restano nella posta in arrivo come voce del mondo esterno, con mail che passano dall'entusiasmo all'impazienza. Leggerle è facoltativo. Il gameplay si limita a 5–6 scelte secche per ciclo, con conseguenze tecniche:
+
+- "Ci serve una demo entro la prossima run" → anticipi il rilascio o rinunci a un blocco di compute
+- "Un partner offre un dataset enorme, ma non ispezionabile" → più capacità, dati sconosciuti
+- "Un partner offre pesi già addestrati" → risparmi un intero pretraining, ma il trapianto si verifica solo controllando le forme e guardando cosa genera: cosa contengono davvero non puoi saperlo
+- "Il consiglio vuole tagliare il team di interpretabilità" → perdi uno strumento o la pressione sale
+
+### Concorrenti
+
+Una classifica pubblica dei benchmark mostra i modelli degli altri laboratori, con incidenti occasionali nelle notizie. Se un concorrente ti supera, il mondo comincia a usare il suo modello, magari molto meno sicuro del tuo.
+
+## Progressione e reset
+
+Le tecniche si sbloccano scrivendo paper. Un paper si usa subito, per il resto del ciclo in cui lo scrivi (con i tempi di applicazione visti nei sistemi tecnici). Durante l'addestramento scrivi e prepari; il frutto lo raccogli in quello successivo.
+
+Al primo ciclo hai solo dati grezzi, addestramento base ed eval semplici. Interpretabilità avanzata, costituzioni, sandbox e supervisione scalabile arrivano nei cicli successivi.
+
+### Come si scrive un paper: le ablazioni
+
+Un paper nasce da un esperimento controllato, come nella ricerca vera: due branch nel git graph che differiscono per una sola manopola. Il libro ne riporta di misurate, che possono diventare i primi paper dell'atto 1:
+
+- allungare tutti gli input con il padding fino al contesto massimo: circa 17 punti di accuratezza in meno;
+- leggere il primo token invece dell'ultimo per classificare: circa 20 punti in meno;
+- escludere le istruzioni dalla loss nel fine-tuning: circa 4 punti in meno.
+
+Se i due branch differiscono per più di una manopola, il risultato non è attribuibile e il paper non si sblocca.
+
+### Cosa sopravvive al reset
+
+- **Archivio a spazi limitati**: prima della fine scegli quali paper salvare (3, poi 4, poi 5 nei cicli successivi).
+- **Frammenti**: i paper non salvati lasciano un indizio che li rende più rapidi da riscoprire.
+- **Firme di rilevamento** delle varianti studiate, se salvate nell'archivio.
+- **Il Quaderno**: tutte le nozioni sbloccate (vedi "Didattica per i giocatori").
+- **Conoscenza del giocatore**: aver visto come scappa un replicatore o come appaiono i primi segnali di inganno.
+
+Il reset non è "ricomincio da zero" né "riparto più forte", ma "riparto sapendo cosa cercare".
+
+## Didattica per i giocatori
+
+Il gioco insegna davvero come si costruisce un LLM. La didattica non interrompe il gioco: sta ai margini, si sblocca giocando e si consulta quando si vuole.
+
+### Il Quaderno
+
+Una finestra del desktop, come le altre, che raccoglie tutte le nozioni sbloccate. È il quaderno di ricerca del protagonista.
+
+- **Cosa sblocca una voce**: scrivere un paper, vedere per la prima volta un fenomeno (la prima divergenza tra train e validazione, il primo picco di gradiente), risolvere un bug della tabella "Bug o anomalia?", studiare una variante.
+- **Tre livelli di profondità per voce**, da aprire uno dopo l'altro:
+  1. **Una riga**: cos'è, in parole semplici.
+  2. **La spiegazione**: perché conta, come si vede nel gioco, cosa succede se lo sbagli.
+  3. **Sotto il cofano**: la formula o le poche righe di codice reali, con il riferimento al capitolo del libro o al paper.
+- **Nel gioco e nella realtà**: ogni voce dice in una riga dove il gioco semplifica (per esempio "la heatmap è una metafora: un modello vero non ha una griglia di celle").
+- **Solo tecniche, mai segreti**: il Quaderno spiega gli strumenti e i fenomeni, non lo stato nascosto del modello. Spiega cos'è un dormiente, non dice se il tuo lo è.
+- **Sopravvive al reset**: il Quaderno resta tra un ciclo e l'altro, perché è la conoscenza del giocatore resa visibile. Le voci dei paper non salvati restano, ma la tecnica va riscoperta.
+- **Collegamenti**: le voci si richiamano tra loro (perplessità → loss → cross entropy), e da ogni finestra si apre la voce pertinente.
+
+### Tip e note
+
+- **Note a margine**: piccole annotazioni accanto a curve, manopole e log, la prima volta che compaiono ("la validazione si è fermata mentre la train scende: il modello sta memorizzando"). Scompaiono dopo qualche ciclo, o si spengono dalle impostazioni.
+- **Tip diegetici**: arrivano da dentro il mondo, non da un tutorial. Un post-it di un collega, una mail del vecchio relatore, un commento in un file di configurazione.
+- **Mai un muro di testo**: un tip è una frase, con un link alla voce del Quaderno per chi vuole di più.
+- **Mai durante un allarme**: nel registro di allarme i tip tacciono; la spiegazione arriva dopo, nel post-mortem.
+- **Post-mortem**: dopo una run andata male, una breve analisi di cosa è successo e perché, con le voci del Quaderno da leggere.
+
+## Finali
+
+Quattro finali; solo l'ultimo chiude il gioco, gli altri portano al reset.
+
+| Finale | Causa | Esito |
+|---|---|---|
+| Estinzione climatica | Troppo lento | Reset |
+| Estinzione per IA | Troppo veloce, modello disallineato o fuga non contenuta | Reset |
+| Vittoria vuota | Clima risolto, ma umanità esautorata | Reset |
+| Finale vero | Superintelligenza allineata che risolve il problema insieme all'umanità | Fine |
+
+La vittoria vuota è il colpo di scena: le scene tornano verdi e il giocatore crede di aver vinto. Solo leggendo i log capisce cosa è successo davvero.
+
+## Interfaccia: componenti di ascii.rest
+
+L'interfaccia usa i componenti UI, i widget dati e gli effetti di testo di ascii.rest (licenza MIT). Le scene d'arte servono solo per cutscene e menu.
+
+### Fonti visive
+
+ascii.rest resta la fonte principale per i componenti. Accanto ci sono questi riferimenti di stile e ispirazione grafica:
+
+| Fonte | Cosa si vede | Cosa prendere per il gioco |
+|---|---|---|
+| [ascii.rest](https://ascii.rest) | Componenti UI, widget dati, effetti di testo in ASCII (MIT) | Base di tutta l'interfaccia (vedi tabella sotto) |
+| [Orbs, @AdityaSur11](https://x.com/AdityaSur11/status/2127968498181878211) | Video di 21 s: tre sfere di punti bianchi su nero (Moon, Ripple, Drape) che ruotano piano e cambiano superficie a ogni stato. Gli stati scorrono con un'etichetta e un indicatore a puntini: Idle, Listening, Thinking (la sfera Moon diventa una falce, come una fase lunare), Searching, Speaking, Done, Error. In Error tutte le sfere passano a un salmone tenue, non a un rosso acceso | La "presenza" del modello in chat e nella finestra della run: una sfera di punti con stati propri (inattivo, in ascolto, pensa, cerca, risponde, in addestramento). Il salmone tenue va bene per gli errori ordinari; per le situazioni critiche causate dal giocatore la sfera passa al registro di allarme (rosso pieno, battito rapido). Un'anomalia può essere una sfera nello stato sbagliato (pensa mentre dovrebbe essere inattiva) o una fase lunare che non torna |
+| [@niftymonkee](https://x.com/niftymonkee/status/2128186719845654812) | GIF in loop di circa 3 s, pixel art in dithering con 3–4 toni caldi (arancio, ocra, giallo, bruno). Il paesaggio (pianura, lago, rovine, montagne) è del tutto fermo; si muovono solo le spade, che cadono in diagonale nel cielo e si piantano nel terreno. Il loop non ha giunture visibili | Stile delle cutscene: paesaggio fisso con palette limitata e dithering, e un solo elemento in movimento ripetuto in loop. Costa poco da produrre e regge a lungo sullo schermo. La palette calda è l'atto 1; nei cicli successivi lo stesso paesaggio si secca e si svuota, e cambia solo ciò che si muove (pioggia, fumo, luci che si spengono) |
+| [Shimmer #105, @nucleo_art](https://x.com/nucleo_art/status/2128185514385932734) | Video in loop di 2,5 s: una griglia fitta di trattini verticali ciano su fondo scuro, con una figura in silhouette scura bordata di magenta. La forma resta ferma; sono le celle a tremolare di continuo, accendendosi e spegnendosi, e la densità della griglia pulsa tra rada e piena | Resa della heatmap e delle attention map come griglia di glifi che tremola anche a riposo, così la mente del modello non sembra mai del tutto ferma. La figura è definita da dove le celle non si accendono: un buon modello per l'interpretabilità (una feature si vede come assenza nel rumore) e per l'effetto Dissolve del finale |
+| [Sandspiel](https://github.com/MaxBittker/sandspiel) ([gioca](https://sandspiel.club), segnalato da [@aiiii498](https://x.com/aiiii498/status/2127964526914293998)) | Automa cellulare a "sabbia" con circa 20 elementi che reagiscono (lava e acqua fanno pietra, acido corrode, spore si diffondono), Rust + WebAssembly, 60 fps nel browser, MIT | Modello per regole più ricche di Conway nella heatmap, e per la griglia del mondo: le copie di una variante si diffondono come spore, le patch e l'isolamento sono elementi che reagiscono. Riferimento anche per le prestazioni di una griglia grande nel browser |
+| [PixelSpace](https://github.com/Deep-Fold/PixelSpace) (segnalato da [@aiiii498](https://x.com/aiiii498/status/2128046061012783408)) | Generatore procedurale di sfondi spaziali in pixel art: nebulose, polvere, stelle e pianeti a livelli, 13 palette rétro, sfondi ripetibili senza giunture, MIT. Nel video di 13 s si parte da una griglia 3×3 di varianti, si passa a 2×2 e poi a una sola tessera. Le nebulose cambiano forma lentamente, le stelle a croce brillano a intermittenza, le sfumature sono fatte con un dithering a scacchiera ben visibile | Sfondi di menu, boot log e cutscene generati da un seed per ciclo, così ogni ciclo è riconoscibile ma diverso. Le palette a livelli possono cambiare con l'atto e con lo stato del clima |
+
+**Direzione visiva che ne esce**: base monocromatica (bianco o fosforo su nero) per l'interfaccia di lavoro; colore solo in palette limitate, con dithering, per cutscene e sfondi; griglie di punti e glifi per tutto ciò che rappresenta la mente del modello. Il rosso è riservato al registro di allarme: compare solo nelle situazioni critiche causate dal giocatore, mai per segnalare ciò che il modello nasconde (vedi "Tono e stile"). Proprio perché è raro, quando arriva pesa.
+
+**Movimento**: tutti i riferimenti si muovono poco e piano. Scene ferme con un solo elemento animato in loop, superfici che ruotano o tremolano senza fermarsi mai, cambi di stato annunciati da un'etichetta e non da un'esplosione. Le transizioni sono lente (zoom, dissolvenze), e gli errori ordinari cambiano tinta invece di lampeggiare. Gli allarmi rompono questo ritmo di proposito: movimento rapido, lampeggi e suono, così il passaggio dalla calma al panico si sente.
+
+Licenze e nomi dei repository di Sandspiel e PixelSpace sono quelli indicati nei post: verificarli sui repository prima di usarne codice.
+
+### Font
+
+- **Departure Mono** ([departuremono.com](https://departuremono.com/)), di Helena Zhang, licenza SIL OFL: uso commerciale libero, si può includere nel gioco (la licenza va distribuita insieme al font, e il font non si vende da solo). È il font principale dell'interfaccia: monospaziato, pixel, con i caratteri di box drawing per finestre, tabelle e diagrammi ASCII. Il sito stesso lo propone per giochi a 8 bit e ASCII art.
+  - Essendo un font pixel, va usato a multipli interi della sua dimensione nativa e senza antialiasing (in Godot: antialiasing e hinting disattivati, niente posizionamento subpixel), altrimenti i pixel si sfocano.
+  - Da verificare: la copertura delle lettere accentate, solo se in futuro il gioco verrà localizzato.
+- **OpenCode Font** ([opencode.ai/font](https://opencode.ai/font)): non è un font da testo. Ha solo sei lettere (o, p, e, n, c, d), ritagliate dal logo di OpenCode su una griglia di moduli 4×7, senza curve né diagonali. Va preso come riferimento di stile per le scritte grandi, il logo del gioco e i titoli delle cutscene: lettere costruite modulo per modulo, che si possono anche animare mentre si compongono. La pagina non indica una licenza che permetta di usare il font così com'è, quindi lettere nostre disegnate con lo stesso metodo.
+
+### Creature: gli agenti in carne e pixel
+
+Ogni agente del gioco (il modello principale, i modelli rilasciati, le varianti, i supervisori più deboli, le copie) ha una creaturina che lo impersona. Si nascondono qua e là nell'interfaccia e danno un tocco di umanità a una postazione altrimenti fredda.
+
+**Stile** (riferimento: [refs/creaturine.jpg](refs/creaturine.jpg), un foglio di creature pixel art su fondo bruno oliva scuro):
+
+![Riferimento per le creature](refs/creaturine.jpg)
+
+
+- Sprite minuscoli, da circa 8×8 a 24×24 pixel, ingranditi senza smussare.
+- Un solo colore pieno per creatura, senza contorni né ombre. Gli occhi sono l'unico secondo colore: crema chiaro, a pallino o ad anello.
+- Silhouette semplici e un po' storte: antenne, corna, tentacoli, gambe sottili, da uno a tre occhi, mai perfettamente simmetriche.
+- Alcune tengono in mano un oggetto (un attrezzo, un megafono, un fiore) o hanno accanto un piccolo compagno.
+- Palette di circa 8–10 colori saturi ma caldi (corallo, verde oliva, viola, petrolio, ocra, pervinca, verde prato, rosa magenta) su un fondo scuro e caldo.
+- Le creature sono l'unico colore saturo nell'interfaccia di lavoro. Il loro corallo deve restare ben distinto dal rosso degli allarmi.
+
+**Generazione simil procedurale**: una creatura si compone da parti (corpo, arti, antenne o corna, occhi, oggetto, compagno) scelte da un seed. Il seed viene dal checkpoint, quindi la creatura è un'impronta visiva del modello:
+
+- **Eredità**: un checkpoint derivato da un altro eredita gran parte delle parti e del colore. Il git graph diventa anche un albero genealogico.
+- **Dimensione**: cresce con la capacità. I modelli dell'atto 1 sono minuscoli, quelli di frontiera grandi e pieni di dettagli.
+- **Oggetto in mano**: corrisponde ai permessi sugli strumenti. Una creatura con un attrezzo che non le hai dato è una traccia.
+- **Compagno accanto**: sub-agenti o copie. Il replicatore ne ha sempre uno in più di quanti dovrebbe.
+- **Varianti**: mutazioni piccole rispetto al genitore. L'archetipo si legge in dettagli che solo chi ha studiato le varianti riconosce, come un occhio in più che compare solo ogni tanto.
+
+**Dove si nascondono**: dietro una riga di log, in un angolo della heatmap, tra i file del dataset, su un nodo del git graph, sul bordo di una finestra ridimensionata. Dormono quando il modello è inattivo, si muovono quando pensa, festeggiano un buon risultato. Seguono i due registri del tono:
+
+- **Inquietudine**: una creatura che compare in una finestra a cui il suo agente non ha accesso (fuori dalla sandbox), che guarda il giocatore invece del proprio lavoro, o che non c'è più dove dovrebbe essere. Nessun segnale, solo una presenza fuori posto.
+- **Allarme**: in una situazione critica causata dal giocatore, le creature si agitano, scappano, si nascondono tutte insieme.
+
+**Arco del ciclo**: nella fase di curiosità sono poche e buffe; nella meraviglia si moltiplicano e aiutano; nella tensione diventano troppe per tenerle d'occhio tutte. Nella vittoria vuota sono ovunque e contente, ed è proprio questo a non tornare.
+
+| Componente | Uso nel gioco |
+|---|---|
+| Boot log | Inizio di ogni ciclo o era |
+| Terminal | Comandi principali (`train --lr 3e-4 --tokens 2T`), obiettivo per la superintelligenza |
+| Chat | Conversare con il modello, red-teaming, con temperatura e top-k regolabili |
+| Git graph | Checkpoint, branch, rollback, varianti, diff della RSI, ablazioni per i paper |
+| File tree | Dataset |
+| Progress bar | Avanzamento dell'addestramento |
+| Sparkline | Curve della loss di train e di validazione, perplessità, norma del gradiente |
+| Radar | Profilo delle capacità |
+| Heatmap | Mente del modello (Game of Life), griglia del mondo, attention map per testa |
+| Gauge | Rischio stimato (non quello vero) |
+| Heartbeat | Polso del mondo, clima |
+| CPU meter | Uso del compute |
+| Uptime bars | Incidenti dopo il rilascio |
+| Calendar | Tempo di gioco, scadenze di trama |
+| Bar chart | Classifica dei concorrenti |
+
+### Decoding in chat: temperatura e top-k
+
+La chat ha due manopole reali di generazione. A temperatura 0 il modello sceglie sempre la parola più probabile: è deterministico e tende a ripetere ciò che ha memorizzato. Alzando temperatura e top-k le risposte variano ed emergono comportamenti rari. Il red-teaming diventa un budget di campioni: l'ingannatore si comporta bene a temperatura 0 e si tradisce una volta su N.
+
+### Effetti di testo
+
+- **Glitch**: risposte sospette del modello
+- **Split-flap**: titoli di giornale
+- **Typewriter**: output del modello
+- **Dissolve**: finale
+
+### Cutscene
+
+Lo stesso paesaggio cambia ciclo dopo ciclo: un'alba all'inizio, poi più secco e vuoto, oppure in ripresa. Nei finali negativi la stessa città si spegne una luce alla volta.
+
+## Lezioni dai simulation game (simgrammar)
+
+Fonte: [simgrammar.com](https://simgrammar.com/), *The Grammar of Simulation* (Nakajima, Lucca, Kothari): un catalogo di 179 giochi di simulazione scomposti in 199 meccaniche, con punteggi di leggibilità, emergenza, costi e modi di fallire. Letti i capitoli 2 (sei strati), 5 (profondità contro leggibilità), 6 (cinque soffitti) e 11 (cosa si rompe con l'IA), più le schede di alcune meccaniche.
+
+### Il gioco scomposto nei sei strati
+
+Ogni gioco di simulazione fa sei lavori. Il carattere del gioco dipende da dove spende.
+
+| Strato | Domanda | Nel nostro gioco |
+|---|---|---|
+| Substrato | Cosa esiste e come è memorizzato | Griglie cellulari (heatmap, griglia del mondo), stock aggregati (clima, compute, fiducia pubblica), agenti (modelli, varianti, creature, concorrenti), una rete (i nodi del mondo), eventi stocastici (anomalie), un modello appreso (l'LLM della chat) |
+| Dinamica | Le regole che lo cambiano | Loop di rinforzo: capacità → traguardi → compute → capacità. Loop di bilanciamento: il clima peggiora da solo. Loop in discesa: una fuga che si diffonde |
+| Accoppiamento | Dove un sistema legge o scrive un altro | Compute condiviso tra training, eval e interpretabilità; il rilascio collega i difetti nascosti al mondo; il clima collega il tempo agli investitori |
+| Controllo | Come entra l'intenzione del giocatore | Parametri (iperparametri), ordini (train, rollback), delega (diff della RSI), linguaggio naturale (l'obiettivo finale) |
+| Leggibilità | Come lo stato arriva al giocatore | Curve, heatmap, eval, sonde, log, creature. È il cuore del gioco: leggibilità parziale per scelta |
+| Ritmo e posta | Quando guardare e cosa si perde | Due orologi, durata delle run, allarmi, reset con conoscenza che resta |
+
+Lo strato su cui il gioco spende di più è la leggibilità, e in modo insolito: il gioco la nega di proposito. Questo rende le lezioni del capitolo 5 le più importanti per noi.
+
+### Profondità contro leggibilità
+
+Nel catalogo, le meccaniche che generano più varietà non scritta sono giudicate più difficili da leggere (correlazione −0,42) e soprattutto più difficili da bilanciare (+0,61). Le nostre meccaniche più emergenti (heatmap Game of Life, griglia del mondo, anomalie che nascono dalla simulazione) sono quindi anche le più rischiose da tarare: vanno prototipate per prime.
+
+- **Regole leggibili, risultati imprevedibili**: il libro usa proprio il Game of Life come esempio. Una regola che sta in una riga, eppure il futuro di uno schema non si legge in anticipo. È la combinazione giusta per noi: le regole della heatmap si spiegano nel Quaderno; i risultati restano da osservare.
+- **La profondità illeggibile sembra caso**: se il giocatore non riesce a farsi un modello mentale del perché, la profondità diventa rumore. Per noi il rischio è doppio, perché lo stato vero è nascosto per design. Regola: **le regole del gioco sono sempre leggibili, lo stato del modello no**. Il giocatore deve poter capire, a posteriori, perché è successo qualcosa.
+- **Le misure rumorose sono una meccanica nota: "scouting knowledge"** (Football Manager). Ogni attributo ha un valore vero e, per il giocatore, una stima il cui rumore cala con lo sforzo investito. Sono le nostre eval e sonde. I modi di fallire da evitare:
+  - un'osservazione economica e completa trasforma l'incertezza in semplice attesa;
+  - un'incertezza che resta identica dopo molta osservazione sembra arbitraria.
+  
+  Quindi l'interpretabilità deve migliorare davvero con l'investimento, senza mai arrivare al 100%.
+- **Attenzione alle scale adattive nascoste**: in RimWorld le incursioni crescono con la ricchezza della colonia; chi lo scopre sulla wiki smette di decorare, l'opposto di quello che il gioco vuole. Il nostro rischio IA cresce con la capacità: va dichiarato nella premessa, così è un compromesso consapevole e non un exploit da wiki (per esempio tenere apposta i modelli deboli).
+- **Cascate che sembrano ingiuste**: nei colony sim un crollo d'umore si propaga e la colonia finisce senza un errore chiaro. Una fuga che si diffonde è lo stesso tipo di loop: deve dare segnali precoci leggibili, ed è giusto che "una fuga non è game over immediato".
+
+### Strumenti di leggibilità da usare
+
+I giochi profondi rispondono con meccaniche che non simulano nulla e servono solo a mostrare. Le quattro forme principali, adattate:
+
+- **Overlay**: la heatmap ricolorata secondo un campo (attivazione, feature etichettate, dominio dei dati). Attenzione: una scala che si normalizza da sola fa sembrare rosso un problema minore quanto uno grave.
+- **Tooltip causali**: il gauge del rischio stimato si apre in un elenco di contributi con nome, segno e peso. Solo i contributi *misurati*: ciò che non sai misurare non compare, ed è proprio quello che manca.
+- **Ispezione di un agente**: il pannello di una creatura o di un checkpoint, con ragioni e non solo valori.
+- **Cronaca**: i log e il git graph sono già una cronaca. Il libro avverte che una cronaca senza legami di causa dice cosa è successo, non perché.
+
+### Post-mortem: visibile, trovabile, nascosto
+
+Il libro propone un esercizio da trasformare in meccanica: ricostruire la catena di cause di un disastro, un anello per riga, e marcare ogni anello come **visibile** (il gioco l'ha mostrato), **trovabile** (c'era uno strumento per vederlo) o **nascosto**. Il post-mortem dopo una run andata male fa questo: mostra la catena e dice al giocatore quali anelli avrebbe potuto vedere, e con quale strumento. Gli anelli nascosti diventano voci da sbloccare nel Quaderno.
+
+### I cinque soffitti
+
+Ogni meccanica è limitata da cinque soffitti; alzarne uno di solito ne abbassa un altro.
+
+- **Contenuti fatti a mano**: le meccaniche più costose da scrivere sono le catene di eventi e le carte dilemma. Le nostre mail degli investitori sono carte dilemma, e con i reset il rischio è che il giocatore le riconosca e risponda a memoria. Servono varianti; un LLM può generarle *offline*, prima del rilascio, senza toccare il determinismo.
+- **Calcolo per tick**: le griglie per cella e le sabbie cadenti (Sandspiel) costano molto. Dimensione della griglia e velocità 4x vanno misurate presto in Godot, perché la velocità moltiplica il costo di tutto.
+- **Ciò che il giocatore riesce a seguire**: vedi sopra.
+- **Stessi input, stesso mondo**: replay, bug riproducibili, rollback e branch richiedono una simulazione deterministica. Tutto ciò che è casuale passa da un seed.
+- **Menti credibili**: per le creature basta una selezione a punteggio (utility), economica e leggibile. Il suo difetto noto: due azioni con punteggi vicini si alternano e l'agente inizia e abbandona compiti. Per la chat c'è l'LLM, che però paga in determinismo e costo.
+
+### Delega e principio del supervisore
+
+Il passaggio da costruttore a supervisore è ciò che il libro chiama allargare il "divario di controllo": tra ciò che il giocatore vuole e ciò che succede. La meccanica di riferimento è la delega a manager IA (Stellaris, Hearts of Iron IV). I suoi modi di fallire sono i nostri temi:
+
+- un manager troppo forte toglie il gioco, perché conviene delegare tutto;
+- un manager opaco fa scelte che non si possono correggere senza microgestire;
+- la delega forzata è mal sopportata.
+
+Nell'atto 3 la RSI usa questi difetti come contenuto: il modello è il manager troppo forte, e delegare tutto è proprio la tentazione. Le diff devono quindi poter essere spiegate dal modello, e la spiegazione stessa può mentire.
+
+### Architettura: il registro degli eventi
+
+La scommessa del libro più utile per noi è la **simulazione a registro di eventi**: ogni cambiamento di stato è un evento con input, output e causa, comprese le decisioni prese da un modello. Lo stato del gioco è una proiezione del registro. Per noi non è un'aggiunta, è la struttura naturale del gioco:
+
+- **checkpoint, rollback e branch** del git graph sono punti del registro;
+- **ablazioni**: due branch che partono dallo stesso evento;
+- **post-mortem e "perché?"**: le cause stanno nel registro;
+- **anomalie**: ciò che il giocatore non ha visto resta nel registro, compresso col tempo come previsto;
+- **LLM riproducibili**: un'uscita del modello registrata non va richiesta di nuovo, quindi un replay o un caricamento la rilegge invece di ricalcolarla;
+- **debug**: un bug segnalato arriva con il registro.
+
+Decisione: la simulazione si costruisce fin dal prototipo su un registro di eventi con seed.
+
+### Idee dal catalogo da tenere
+
+| Meccanica del catalogo | Uso nel gioco |
+|---|---|
+| Crisis countdown (Frostpunk, Plague Inc.) | L'orologio del clima. Plague Inc. ha un processo rivale che il giocatore può rallentare: è il nostro clima, rallentato dai rilasci. Rischio: una preparazione fissa diventa un ordine di costruzione da ripetere a ogni ciclo, quindi la crisi deve variare tra un ciclo e l'altro |
+| Needs decay | La fiducia pubblica cala da sola e si ricarica con i successi |
+| Governance e policy | La regolamentazione, che risponde a incidenti e fiducia |
+| Rival firms | I laboratori concorrenti |
+| Contagion (modello SIR di Kermack e McKendrick) | La diffusione di una variante nella griglia del mondo: nodi sani, infetti, isolati. L'epidemia parte solo sopra una soglia data da contagio e recupero, quindi patch e isolamento possono fermarla prima. Il libro cita il caso di World of Warcraft (2005), in cui un'infezione progettata per un'area è scappata nelle città attraverso gli animali e i viaggi rapidi |
+| Alerts feed | Il canale degli allarmi del registro rumoroso |
+| Agent inspection | Il pannello di creature e checkpoint |
+| Why-query sul registro (scommessa) | Nel post-mortem si chiede "perché?" e la risposta è tratta dal registro |
+| Anteprima dei futuri di una decisione (scommessa) | Nell'atto 2 il modello simula gli esiti di una scelta prima che il giocatore la prenda. Utile, ma l'anteprima la fa il modello che stai valutando |
+| Report degli scout scritti da un LLM (domanda aperta del catalogo) | I report di eval scritti dal modello stesso nell'atto 2, con riserve e dubbi che seguono il rumore reale della misura. Saperli leggere diventa un'abilità |
+
+## LLM veri nel gioco
+
+Deciso: il gioco usa modelli linguistici veri, in tre livelli da introdurre in ordine. Piattaforma: Godot, distribuito su Steam. Lingua del gioco: inglese.
+
+### Livello 1: campioni reali pre-generati (prototipo)
+
+Il feed di campioni durante l'addestramento mostra l'output di un modello vero, non testo scritto a mano.
+
+1. Si allena offline un GPT minuscolo (come nel capitolo 5 di Raschka) su testi del mondo di gioco in inglese: mail, log, paper, notizie.
+2. Si salvano i checkpoint a vari passi del training.
+3. Per ogni checkpoint si pre-generano i campioni, con diverse temperature.
+
+Nel gioco il testo che passa da `,,,, the the` a frasi sensate è l'output reale di quei checkpoint. Costo a runtime nullo: sono file di testo. Le anomalie scritte a mano si inseriscono tra i campioni veri, e il contrasto le rende più sottili.
+
+### Livello 2: chat con LLM locale, in modalità ibrida
+
+- **Integrazione**: plugin GDExtension basato su llama.cpp (candidati: NobodyWho, godot-llm; verificarne lo stato prima di scegliere), modello GGUF quantizzato a 4 bit da 0,5–1B parametri (0,4–0,8 GB, circa 1 GB di RAM, accettabile anche su CPU).
+- **Licenza del modello**: Apache 2.0 o MIT (per esempio SmolLM2, Phi, alcune taglie di Qwen). Llama e Gemma hanno condizioni proprie da leggere prima.
+- **Il gioco decide cosa, il modello decide come**: fatti, anomalie e momenti in cui una variante si tradisce li decide la logica di gioco; il modello riformula nello stile del personaggio. Le variabili nascoste non entrano mai nel prompt in chiaro, solo le istruzioni di stile che ne derivano.
+- **Vincoli**: risposte brevi, output vincolato con le grammatiche di llama.cpp dove serve un formato preciso.
+- **La manopola di decoding della chat è quella vera**: temperatura e top-k scelti dal giocatore vanno direttamente al campionatore del modello.
+- **Il modello racconta, non predice** (simgrammar, capitolo 11): un modello che deve prevedere cosa farà la simulazione sbaglia abbastanza da ingannare il giocatore; uno che descrive cosa la simulazione ha già calcolato, leggendo dal registro degli eventi, ha la risposta davanti. Il modello legge lo stato, non lo scrive mai.
+- **Uscite tipizzate**: dove il modello produce qualcosa che il gioco usa (per esempio l'obiettivo scritto nel terminale nell'atto 3), il testo viene convertito in un obiettivo tipizzato tramite decoding vincolato a uno schema. È il gioco, non il modello, a calcolarne le conseguenze, e la conversione viene registrata. La lettura alla lettera dell'obiettivo diventa così una regola leggibile e non un capriccio del modello.
+- **Rischi noti**: la controllabilità è il rischio più citato per le tecniche di IA nei giochi; i filtri di un modello locale si possono aggirare, perché il giocatore ha i pesi sul proprio disco.
+- **Piano B**: risposte a template in base allo stato, attivabili dalle impostazioni e automatiche se il modello non si carica o l'hardware è troppo debole (per esempio Steam Deck).
+- **Steam**: dichiarare il contenuto generato dal vivo dall'IA e descrivere le protezioni contro i contenuti illegali.
+
+### Livello 3: personalità come adattatori LoRA (più avanti)
+
+Le personalità delle varianti (ingannatore, dormiente, ...) diventano adattatori LoRA addestrati sul modello del livello 2, come nella meccanica di gioco. Facoltativo e impegnativo: è anche il percorso per imparare il fine-tuning (capitolo 7 e appendice E di Raschka).
+
+## Specifica del prototipo: simulazione di training
+
+Come si calcola ciò che il giocatore vede durante una run. Le formule vengono da leggi di scala e risultati reali, semplificati; le costanti sono un punto di partenza da tarare nei playtest. Tutto il casuale passa da un generatore con seed, così una run si ricostruisce dal registro degli eventi.
+
+### Variabili della run
+
+| Variabile | Simbolo | Chi la sceglie |
+|---|---|---|
+| Parametri del modello | N | giocatore |
+| Token unici nel dataset | D | giocatore (mix e dimensione) |
+| Qualità della deduplica | q, da 0 a 1 | giocatore (filtri) |
+| Learning rate | η | giocatore, anche durante la run |
+| Batch size, contesto | B, ctx | giocatore |
+| Weight decay, dropout | λ, p | giocatore |
+| Warmup, gradient clipping | w, c | giocatore, se sbloccati come paper |
+| Token visti finora | t = passi × B × ctx | simulazione |
+| Vocabolario | V = 50.257 (come GPT-2) | fisso |
+
+### Loss di addestramento ideale
+
+Legge di scala di Chinchilla (Hoffmann et al. 2022):
+
+```
+L_ideale(N, t) = E + A / N^α + Bc / t_eff^β
+E = 1,69   A = 406,4   Bc = 410,7   α = 0,34   β = 0,28
+```
+
+- La loss parte da **ln(V) ≈ 10,82**, la loss di un modello che indovina a caso: la curva si taglia a quel valore all'inizio.
+- La parte con N dice quanto può imparare il modello; la parte con t quanto ha imparato finora. Nessun modello scende sotto E.
+- **Previsione visibile**: prima della run il gioco mostra L_ideale con un learning rate perfetto ("previsione della loss da scaling law"). Il giocatore vede poi quanto la run reale se ne allontana.
+- **Costo in compute**: C ≈ 6 × N × t operazioni (Kaplan et al. 2020). Dà la durata della run e quanto compute consuma.
+
+### Learning rate
+
+Il learning rate ottimale cala con la dimensione del modello:
+
+```
+η* = 3e-3 × (N / 1e8)^(-0,25)        r = η / η*
+```
+
+- **Efficienza**: t_eff = t_dati × f(r), con f(r) = exp(−(ln r)² / 2). Con r troppo basso il modello impara lentamente; con r troppo alto spreca passi.
+- **Picchi**: a ogni passo, con r > 1, c'è una probabilità di picco `p = k × (r − 1)² × rampa_warmup × (1 − effetto_clipping)`. Un picco alza la loss di un salto proporzionale a r, che rientra in qualche decina di passi.
+- **Divergenza**: sopra r ≈ 3 la loss esplode verso NaN e la run va fermata, con rollback o abbassando il learning rate.
+- **Segnale anticipato**: la norma del gradiente sale qualche tick *prima* di picchi e divergenze. È un avviso leggibile per chi guarda la finestra giusta, coerente con l'attenzione come risorsa.
+
+### Dati ripetuti, deduplica e overfitting
+
+- **Dati unici effettivi**: D_eff = D × (0,5 + 0,5 × q). Con una deduplica scarsa i dati sembrano più di quanti sono.
+- **Epoche**: e = t / D_eff. Ripetere i dati rende sempre meno, secondo Muennighoff et al. (2023): fino a circa 4 epoche ripetere vale quasi quanto avere dati nuovi, poi il guadagno si appiattisce.
+
+  ```
+  t_dati = D_eff × (1 + R × (1 − exp(−(e − 1) / R)))   per e > 1, con R ≈ 15
+  ```
+- **Memorizzazione**: oltre le 4 epoche la loss di train continua a scendere sotto L_ideale, mentre quella di validazione risale. Il divario cresce con (e − 4) e con la duplicazione (1 − q), e si riduce con dropout e weight decay.
+- **Lo si vede nelle curve**: è la divergenza tra train e validazione della finestra della run.
+
+### Rumore delle misure
+
+- Ogni valutazione restituisce `L_osservata = L_vera × (1 + ε)`, con ε gaussiano.
+- **Eval rapida** (pochi batch): ε con deviazione del 3–5%. **Eval completa**: sotto l'1%, ma costa compute.
+- La perplessità mostrata è exp(L_osservata).
+
+### Campioni di testo
+
+Il campione mostrato a ogni valutazione si sceglie in base alla **loss di validazione attuale**, non al tempo: i campioni pre-generati (livello 1) sono raggruppati per fascia di loss del checkpoint che li ha prodotti. Una run che diverge torna quindi a frasi senza senso, e una run che memorizza mostra testo copiato dal dataset.
+
+### Regole della heatmap
+
+- **Griglia** di 64×64 celle nel prototipo, resa come griglia di glifi (riferimento Shimmer). Un tick ogni 150 ms a 1x.
+- **Regola di base**: Conway, B3/S23 (una cella nasce con 3 vicine vive, sopravvive con 2 o 3).
+- **Manopole**:
+
+| Manopola | Regola |
+|---|---|
+| Learning rate (r) | Nascite casuali per tick: 0,001 × r². Sopra r ≈ 2 la griglia diventa caotica; in divergenza si riempie oltre il 60% e poi si svuota di colpo |
+| Warmup | Le nascite casuali partono da zero e salgono fino al valore pieno alla fine del warmup |
+| Weight decay (λ) | Ogni cella viva muore con probabilità 0,02 × (λ / 0,1) per tick |
+| Dropout (p) | A ogni tick una frazione p di celle viene nascosta: conta come morta per le vicine e si vede attenuata, come nel dropout vero |
+| Gradient clipping | Al massimo una certa percentuale di celle può cambiare per tick; i cambiamenti in eccesso slittano al tick dopo |
+| Mix dei dati | La griglia è divisa in zone per dominio, larghe quanto la quota del mix |
+| Progresso dell'apprendimento | Quando la loss scende, nella zona del dominio che sta imparando compaiono schemi stabili (blocchi, alveari): le capacità consolidate |
+| Deduplica scarsa | Lo stesso schema viene seminato più volte nello stesso punto: oscillatori che non se ne vanno, la memorizzazione resa visibile |
+
+- **Anomalia del prototipo**: un glider che nasce in una zona senza dati e attraversa la griglia. Dura pochi secondi, resta nel registro, e nessuna regola visibile lo spiega.
+
+### Registro degli eventi
+
+Lo stato della run si ricostruisce dal seed, dalla configurazione e dalle azioni del giocatore con il loro passo. Si registrano solo le azioni e gli eventi notevoli, non ogni tick.
+
+```
+{ passo, tipo, dati, causa }
+```
+
+Tipi minimi: `RunAvviata` (configurazione, seed), `ParametroCambiato`, `CheckpointSalvato`, `RollbackA`, `Valutazione`, `PiccoIniziato`, `Divergenza`, `AnomaliaMostrata`, `RunConclusa`.
+
+### Punteggio del prototipo
+
+- **Base**: quanto la loss di validazione finale batte (o manca) la previsione da legge di scala, a parità di compute.
+- **Penalità**: compute sprecato in run divergenti o in memorizzazione oltre il punto in cui la validazione ha smesso di scendere.
+- **Bonus**: anomalie notate, cioè cliccate o annotate mentre erano a schermo.
+
+Il punteggio misura proprio le abilità che il gioco vuole insegnare: scegliere bene il learning rate, fermarsi quando la validazione si ferma, e guardare.
+
+## Prototipo e prossimi passi
+
+Il rischio più grande da validare è se osservare un addestramento in tempo reale sia coinvolgente o noioso. Il prototipo serve solo a questo.
+
+Contenuto del prototipo: una scena Godot con terminale, scelta degli iperparametri, barra di avanzamento, curve della loss di train e di validazione, feed dei campioni generati (campioni reali pre-generati da un GPT minuscolo, vedi "LLM veri nel gioco", livello 1), heatmap Game of Life che reagisce alle manopole secondo la tabella delle regole, e un punteggio finale. Niente mondo, chat, investitori o varianti.
+
+Le curve e il feed dei campioni sono i due monitor di un vero ciclo di training, e il modo più diretto per rispondere alla domanda "è noioso?": se vedere la mente formarsi non coinvolge, nessun altro sistema lo farà.
+
+Spunti di design dal catalogo di simgrammar: vedi "Lezioni dai simulation game".
+
+- [ ] Prototipo dell'addestramento in tempo reale, su un registro di eventi con seed
+- [x] Specifica della simulazione di training: curve, learning rate, overfitting, rumore, punteggio (bozza in [Specifica del prototipo](#specifica-del-prototipo-simulazione-di-training))
+- [x] Regole della heatmap e loro legame con gli iperparametri (bozza nella stessa sezione)
+- [ ] Tarare le costanti della simulazione nei playtest
+- [x] Decidere se il prototipo si fa in HTML o in Godot (deciso: Godot)
+- [ ] Impostare il progetto Godot (versione 4.x, GDScript o C#) e inizializzare git
+- [x] Decidere la lingua del gioco (deciso: inglese)
+- [ ] Verificare cos'è ascii.rest e se si può usare in Godot o solo come riferimento di stile
+- [ ] Verificare le lettere accentate in Departure Mono (solo se in futuro si localizza)
+- [ ] Definire il criterio di successo del prototipo (quante persone, cosa osservare)
+- [ ] Elenco delle variabili visibili e nascoste, con le relazioni tra loro
+- [ ] Lista delle anomalie scritte e delle soglie che le attivano
+- [ ] Lista dei bug reali usabili come falsi positivi
+- [ ] Albero delle tecniche dell'atto 1 (blocchi dell'architettura, ablazioni, paper)
+- [ ] Generatore procedurale delle creature (parti, palette, eredità dal checkpoint)
+- [ ] Modello dei due orologi (clima e rischio IA)
+- [x] Decidere tra chat con LLM locale o a template (deciso: LLM locale ibrido con template come piano B)
+- [ ] Allenare il GPT minuscolo e pre-generare i campioni dei checkpoint (livello 1)
+- [ ] Provare i plugin llama.cpp per Godot e scegliere il modello (livello 2)
