@@ -688,7 +688,7 @@ Spunti di design dal catalogo di simgrammar: vedi "Lezioni dai simulation game".
 - [x] Regole della heatmap e loro legame con gli iperparametri (bozza nella stessa sezione)
 - [ ] Tarare le costanti della simulazione nei playtest
 - [x] Decidere se il prototipo si fa in HTML o in Godot (deciso: Godot)
-- [ ] Impostare il progetto Godot (versione 4.x, GDScript o C#) e inizializzare git
+- [x] Impostare il progetto Godot e inizializzare git (Godot 4.7, GDScript, renderer Compatibility)
 - [x] Decidere la lingua del gioco (deciso: inglese)
 - [ ] Verificare cos'è ascii.rest e se si può usare in Godot o solo come riferimento di stile
 - [ ] Verificare le lettere accentate in Departure Mono (solo se in futuro si localizza)
