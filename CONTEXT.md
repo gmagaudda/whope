@@ -353,7 +353,20 @@ La vittoria vuota è il colpo di scena: le scene tornano verdi e il giocatore cr
 
 ## Interfaccia: componenti di ascii.rest
 
-L'interfaccia usa i componenti UI, i widget dati e gli effetti di testo di ascii.rest (licenza MIT). Le scene d'arte servono solo per cutscene e menu.
+L'interfaccia riprende lo stile dei componenti UI, dei widget dati e degli effetti di testo di [ascii.rest](https://ascii.rest) (licenza MIT). Le scene d'arte servono solo per cutscene e menu.
+
+**Cos'è ascii.rest e come lo usiamo**: una libreria JavaScript per il web (236 "pezzi" animati: scene, componenti UI, grafici, effetti di testo). In Godot non si può usare direttamente, quindi è un **riferimento di stile**. La licenza MIT permette anche di portare in GDScript la logica di un pezzo, citando la fonte. Ogni pezzo di testo è una griglia di caratteri di dimensione fissa (per esempio il terminale è 62×18 a 20 fps) disegnata nel colore e nel font della pagina. Il tema scuro è monocromatico: fondo #131518, testo #c3c9d1, pannelli appena più chiari, titoli e cursore più brillanti. Dai componenti: cornici con titolo sul bordo, stati `[  OK  ]` / `[ WARN ]` allineati, cursore a blocco.
+
+**Architettura in Godot**: tutto ciò che è interfaccia disegna su una griglia di caratteri (`AsciiGrid`, in `scripts/ui/ascii_grid.gd`), come i pezzi di ascii.rest. Terminale, cornici, grafici e heatmap condividono così un solo aspetto e un solo renderer. La palette sta in `scripts/ui/ui_colors.gd`.
+
+### Schermate terminale
+
+Il terminale non è solo un widget: è una schermata di gioco a sé (`TerminalScreen`, in `scripts/ui/terminal_screen.gd`).
+
+- **Atto 1**: all'inizio il terminale a tutto schermo *è* il gioco: boot log, prompt, comandi. Coerente con "l'interfaccia cresce con il modello".
+- **Dopo**: diventa una finestra tra le altre nel desktop a riquadri, e altre schermate a terminale si aprono per momenti precisi (inizio di un ciclo o di un'era, obiettivo finale scritto nel terminale, accesso a una sandbox, log di un incidente).
+- **Il boot log come veicolo di inquietudine**: è già nel primo boot. Un timestamp torna indietro (`started eval harness` ha un tempo minore della riga prima). Nessun avviso: chi legge se ne accorge.
+- **Comandi attuali** (prototipo): help, clear, echo, whoami, boot, train (ancora segnaposto).
 
 ### Fonti visive
 
@@ -361,7 +374,7 @@ ascii.rest resta la fonte principale per i componenti. Accanto ci sono questi ri
 
 | Fonte | Cosa si vede | Cosa prendere per il gioco |
 |---|---|---|
-| [ascii.rest](https://ascii.rest) | Componenti UI, widget dati, effetti di testo in ASCII (MIT) | Base di tutta l'interfaccia (vedi tabella sotto) |
+| [ascii.rest](https://ascii.rest) | Libreria JavaScript di arte ASCII animata per il web (MIT): scene, componenti UI, widget dati, effetti di testo | Riferimento di stile di tutta l'interfaccia, rifatta in Godot su una griglia di caratteri (vedi sopra) |
 | [Orbs, @AdityaSur11](https://x.com/AdityaSur11/status/2127968498181878211) | Video di 21 s: tre sfere di punti bianchi su nero (Moon, Ripple, Drape) che ruotano piano e cambiano superficie a ogni stato. Gli stati scorrono con un'etichetta e un indicatore a puntini: Idle, Listening, Thinking (la sfera Moon diventa una falce, come una fase lunare), Searching, Speaking, Done, Error. In Error tutte le sfere passano a un salmone tenue, non a un rosso acceso | La "presenza" del modello in chat e nella finestra della run: una sfera di punti con stati propri (inattivo, in ascolto, pensa, cerca, risponde, in addestramento). Il salmone tenue va bene per gli errori ordinari; per le situazioni critiche causate dal giocatore la sfera passa al registro di allarme (rosso pieno, battito rapido). Un'anomalia può essere una sfera nello stato sbagliato (pensa mentre dovrebbe essere inattiva) o una fase lunare che non torna |
 | [@niftymonkee](https://x.com/niftymonkee/status/2128186719845654812) | GIF in loop di circa 3 s, pixel art in dithering con 3–4 toni caldi (arancio, ocra, giallo, bruno). Il paesaggio (pianura, lago, rovine, montagne) è del tutto fermo; si muovono solo le spade, che cadono in diagonale nel cielo e si piantano nel terreno. Il loop non ha giunture visibili | Stile delle cutscene: paesaggio fisso con palette limitata e dithering, e un solo elemento in movimento ripetuto in loop. Costa poco da produrre e regge a lungo sullo schermo. La palette calda è l'atto 1; nei cicli successivi lo stesso paesaggio si secca e si svuota, e cambia solo ciò che si muove (pioggia, fumo, luci che si spengono) |
 | [Shimmer #105, @nucleo_art](https://x.com/nucleo_art/status/2128185514385932734) | Video in loop di 2,5 s: una griglia fitta di trattini verticali ciano su fondo scuro, con una figura in silhouette scura bordata di magenta. La forma resta ferma; sono le celle a tremolare di continuo, accendendosi e spegnendosi, e la densità della griglia pulsa tra rada e piena | Resa della heatmap e delle attention map come griglia di glifi che tremola anche a riposo, così la mente del modello non sembra mai del tutto ferma. La figura è definita da dove le celle non si accendono: un buon modello per l'interpretabilità (una feature si vede come assenza nel rumore) e per l'effetto Dissolve del finale |
@@ -377,8 +390,8 @@ Licenze e nomi dei repository di Sandspiel e PixelSpace sono quelli indicati nei
 ### Font
 
 - **Departure Mono** ([departuremono.com](https://departuremono.com/)), di Helena Zhang, licenza SIL OFL: uso commerciale libero, si può includere nel gioco (la licenza va distribuita insieme al font, e il font non si vende da solo). È il font principale dell'interfaccia: monospaziato, pixel, con i caratteri di box drawing per finestre, tabelle e diagrammi ASCII. Il sito stesso lo propone per giochi a 8 bit e ASCII art.
-  - Essendo un font pixel, va usato a multipli interi della sua dimensione nativa e senza antialiasing (in Godot: antialiasing e hinting disattivati, niente posizionamento subpixel), altrimenti i pixel si sfocano.
-  - Da verificare: la copertura delle lettere accentate, solo se in futuro il gioco verrà localizzato.
+  - Essendo un font pixel, va usato a multipli di 11 px (indicazione del README) e senza antialiasing, altrimenti i pixel si sfocano. Nel progetto: `assets/fonts/departure-mono/`, con la licenza in `OFL.txt`; import senza antialiasing, hinting e posizionamento subpixel; dimensione 22 px nell'interfaccia.
+  - Versione 1.500, 1.186 glifi: latino base, Latin-1 ed Extended-A (quindi anche le lettere accentate, per una futura localizzazione), cirillico, greco base, box drawing.
 - **OpenCode Font** ([opencode.ai/font](https://opencode.ai/font)): non è un font da testo. Ha solo sei lettere (o, p, e, n, c, d), ritagliate dal logo di OpenCode su una griglia di moduli 4×7, senza curve né diagonali. Va preso come riferimento di stile per le scritte grandi, il logo del gioco e i titoli delle cutscene: lettere costruite modulo per modulo, che si possono anche animare mentre si compongono. La pagina non indica una licenza che permetta di usare il font così com'è, quindi lettere nostre disegnate con lo stesso metodo.
 
 ### Creature: gli agenti in carne e pixel
@@ -690,8 +703,10 @@ Spunti di design dal catalogo di simgrammar: vedi "Lezioni dai simulation game".
 - [x] Decidere se il prototipo si fa in HTML o in Godot (deciso: Godot)
 - [x] Impostare il progetto Godot e inizializzare git (Godot 4.7, GDScript, renderer Compatibility)
 - [x] Decidere la lingua del gioco (deciso: inglese)
-- [ ] Verificare cos'è ascii.rest e se si può usare in Godot o solo come riferimento di stile
-- [ ] Verificare le lettere accentate in Departure Mono (solo se in futuro si localizza)
+- [x] Verificare cos'è ascii.rest (libreria web: in Godot è un riferimento di stile, rifatto su `AsciiGrid`)
+- [x] Verificare le lettere accentate in Departure Mono (coperte da Latin-1 ed Extended-A)
+- [x] Font nel progetto e prima schermata terminale in stile ascii.rest
+- [ ] Portare gli altri componenti di ascii.rest su `AsciiGrid`: sparkline, progress bar, heatmap, gauge
 - [ ] Definire il criterio di successo del prototipo (quante persone, cosa osservare)
 - [ ] Elenco delle variabili visibili e nascoste, con le relazioni tra loro
 - [ ] Lista delle anomalie scritte e delle soglie che le attivano
