@@ -43,14 +43,41 @@ func _initialize() -> void:
 	failures += _check(_row(13, 10) == "━━━━━━━━┃─", "gauge past threshold")
 	failures += _check(_g._colors[13 * _g.cols] == UiColors.ALARM, "gauge past threshold turns to alarm")
 
+	# 2×3 pixels, rows "10", "11", "01": the odd last row fills only top halves.
+	_g.bitmap(0, 14, 2, 3, PackedByteArray([1, 0, 1, 1, 0, 1]))
+	failures += _check(_row(14, 2) == "█▄" and _row(15, 2) == " ▀", "bitmap packs two pixel rows per cell")
+
+	failures += _check(AsciiGrid.wrap_words("the quick brown fox", 9) == PackedStringArray(["the quick", "brown fox"]), "wrap breaks at spaces")
+	failures += _check(AsciiGrid.wrap_words("abcdefghij", 4) == PackedStringArray(["abcd", "efgh", "ij"]), "wrap cuts a word longer than the line")
+	failures += _check(AsciiGrid.typed_chars("ab. cd", 0.0) == 0, "typewriter starts empty")
+	failures += _check(AsciiGrid.typed_chars("ab. cd", 3.5 / 40.0) == 3, "typewriter prints up to the full stop")
+	failures += _check(AsciiGrid.typed_chars("ab. cd", 5.5 / 40.0) == 3, "typewriter holds after a full stop")
+	failures += _check(AsciiGrid.typed_chars("ab. cd", 10.0) == 6, "typewriter ends with the whole text")
+
+	_g.clear()
+	_g.dialog(0, 0, 14, 4, "who", "the quick brown fox", 12, true)
+	failures += _check(_row(1, 14).begins_with("│ the quick ") and _row(2, 14).begins_with("│ br "), "dialog reveals along the final wrap")
+	failures += _check(not _row(2, 14).contains("▼"), "no ▼ while typing")
+	_g.dialog(0, 0, 14, 4, "who", "the quick brown fox", -1, true)
+	failures += _check(_row(2, 14).contains("▼"), "▼ once the text is out")
+
+	# Missing glyphs draw as nothing (system fallback is off), so check every one we use.
+	var used := "".join(AsciiGrid.BOX_STYLES.values()) + AsciiGrid.SPARK + AsciiGrid.EIGHTHS \
+			+ AsciiGrid.SHADES + AsciiArt.RAMP + "░━─┃█▀▄▼/\\|-"
+	var missing := ""
+	for ch in used:
+		if not AsciiGrid.FONT.has_char(ch.unicode_at(0)):
+			missing += ch
+	failures += _check(missing == "", "font has every glyph the components use (missing: %s)" % missing)
+
 	print("test_ascii_grid: %s" % ("OK" if failures == 0 else "%d FAILED" % failures))
 	quit(1 if failures else 0)
 
 
-func _row(y: int, w: int) -> String:
+func _row(y: int, w: int, from := 0) -> String:
 	var s := ""
 	for x in w:
-		s += String.chr(_g._codes[y * _g.cols + x])
+		s += String.chr(_g._codes[y * _g.cols + from + x])
 	return s
 
 

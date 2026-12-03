@@ -33,6 +33,8 @@ var cell := Vector2.ZERO
 
 var _codes := PackedInt32Array()
 var _colors := PackedColorArray()
+## Pixel sprites drawn over the glyphs: [cell position, rows of "#"/".", colour].
+var _sprites: Array[Dictionary] = []
 
 
 func _init() -> void:
@@ -65,6 +67,7 @@ func _resize_grid() -> void:
 func clear() -> void:
 	_codes.fill(32)
 	_colors.fill(UiColors.FG)
+	_sprites.clear()
 	queue_redraw()
 
 
@@ -136,7 +139,7 @@ func progress(x: int, y: int, w: int, ratio: float, color := UiColors.FG,
 ## A w×h block of shade glyphs, one cell per value (row-major).
 ## The scale is fixed (lo..hi), never fitted to the data: a self-normalising scale
 ## makes a minor problem look as loud as a serious one (see "Overlay" in CONTEXT.md).
-## shortcut: one value per cell, so 64×64 needs 64 rows; pack two rows per cell with ▀▄ when the prototype grid needs it.
+## For on/off grids at double vertical resolution, use bitmap().
 func heatmap(x: int, y: int, w: int, h: int, values: PackedFloat32Array, color := UiColors.FG,
 		lo := 0.0, hi := 1.0) -> void:
 	for r in h:
@@ -146,6 +149,19 @@ func heatmap(x: int, y: int, w: int, h: int, values: PackedFloat32Array, color :
 			var t := 0.0 if i >= values.size() or hi <= lo else clampf((values[i] - lo) / (hi - lo), 0.0, 1.0)
 			line += SHADES[roundi(t * (SHADES.length() - 1))]
 		put(x, y + r, line, color)
+
+
+## An on/off image w×h pixels (row-major, non-zero = on), two pixel rows per character
+## with half blocks ▀▄█. A cell is twice as tall as wide, so each pixel comes out square.
+## Takes ceil(h / 2) rows.
+func bitmap(x: int, y: int, w: int, h: int, bits: PackedByteArray, color := UiColors.FG) -> void:
+	for r in range(0, h, 2):
+		var line := ""
+		for c in w:
+			var top := bits[r * w + c] != 0
+			var bottom := r + 1 < h and bits[(r + 1) * w + c] != 0
+			line += "█" if top and bottom else "▀" if top else "▄" if bottom else " "
+		put(x, y + r / 2, line, color)
 
 
 ## A horizontal meter w cells wide: filled up to value (0..1), a tick at threshold,
@@ -160,6 +176,77 @@ func gauge(x: int, y: int, w: int, value: float, threshold := NAN, color := UiCo
 	put(x + filled, y, "─".repeat(w - filled), UiColors.DIM)
 	if not is_nan(threshold):
 		put(x + mini(w - 1, floori(clampf(threshold, 0.0, 1.0) * w)), y, "┃", c if alarm else UiColors.DIM)
+
+
+## A dialog box: framed, named on its top edge, showing the first `shown` characters of
+## text (all when negative), with ▼ in the corner once everything is out and `more` is on.
+## Wrapping uses the whole text, so a word never jumps lines while it is being typed.
+func dialog(x: int, y: int, w: int, h: int, title: String, text: String, shown := -1,
+		more := true, color := UiColors.FG) -> void:
+	fill(x + 1, y + 1, w - 2, h - 2)
+	box(x, y, w, h, "single", title, UiColors.DIM)
+	var left := text.length() if shown < 0 else shown
+	var lines := wrap_words(text, w - 4)
+	for i in mini(lines.size(), h - 2):
+		put(x + 2, y + 1 + i, lines[i].left(left), color)
+		left = maxi(0, left - lines[i].length() - 1)  # the space eaten by the wrap
+	if (shown < 0 or shown >= text.length()) and more:
+		put(x + w - 3, y + h - 2, "▼", UiColors.BRIGHT)
+
+
+## Splits text into lines of at most width characters, breaking at spaces.
+## A single word longer than width is cut.
+static func wrap_words(text: String, width: int) -> PackedStringArray:
+	var out := PackedStringArray()
+	var line := ""
+	for word in text.split(" "):
+		while word.length() > width:
+			if line != "":
+				out.append(line)
+				line = ""
+			out.append(word.left(width))
+			word = word.substr(width)
+		if line == "":
+			line = word
+		elif line.length() + 1 + word.length() <= width:
+			line += " " + word
+		else:
+			out.append(line)
+			line = word
+	out.append(line)
+	return out
+
+
+## How many characters a typewriter has printed after `seconds`, at `cps` characters per
+## second, holding for a beat after punctuation the way someone talking would.
+static func typed_chars(text: String, seconds: float, cps := 40.0) -> int:
+	var t := 0.0
+	for i in text.length():
+		t += 1.0 / cps
+		if t > seconds:
+			return i
+		if ".!?".contains(text[i]):
+			t += 0.3
+		elif ",;:".contains(text[i]):
+			t += 0.12
+	return text.length()
+
+
+## Text with a band of light sweeping across it, left to right, as phase goes 0 → 1.
+func shimmer(x: int, y: int, text: String, phase: float, color := UiColors.DIM,
+		highlight := UiColors.BRIGHT) -> void:
+	const BAND := 3.0
+	var centre := fposmod(phase, 1.0) * (text.length() + 2 * BAND) - BAND
+	for i in text.length():
+		var t := clampf(1.0 - absf(i - centre) / BAND, 0.0, 1.0)
+		put(x + i, y, text[i], color.lerp(highlight, t))
+
+
+## Pixel art in a slot two cells wide and one tall, for the few things glyphs can't draw
+## (activity icons). rows: strings of "#" (on) and "." (off). Pixels stay square and whole.
+func sprite(x: int, y: int, rows: PackedStringArray, color := UiColors.FG) -> void:
+	_sprites.append({"pos": Vector2(x, y), "rows": rows, "color": color})
+	queue_redraw()
 
 
 func _draw() -> void:
@@ -181,3 +268,12 @@ func _draw() -> void:
 				draw_string(FONT, Vector2(start * cell.x, r * cell.y + ascent), run,
 						HORIZONTAL_ALIGNMENT_LEFT, -1, FONT_SIZE, color)
 			start = end
+	for s in _sprites:
+		var px_rows: PackedStringArray = s.rows
+		var slot := Vector2(cell.x * 2, cell.y)
+		var px := floorf(minf(slot.x / px_rows[0].length(), slot.y / px_rows.size()))
+		var origin: Vector2 = (s.pos * cell + (slot - px * Vector2(px_rows[0].length(), px_rows.size())) / 2).floor()
+		for r in px_rows.size():
+			for c in px_rows[r].length():
+				if px_rows[r][c] == "#":
+					draw_rect(Rect2(origin + Vector2(c, r) * px, Vector2(px, px)), s.color)
