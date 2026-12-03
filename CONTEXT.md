@@ -706,7 +706,8 @@ Spunti di design dal catalogo di simgrammar: vedi "Lezioni dai simulation game".
 - [x] Verificare cos'è ascii.rest (libreria web: in Godot è un riferimento di stile, rifatto su `AsciiGrid`)
 - [x] Verificare le lettere accentate in Departure Mono (coperte da Latin-1 ed Extended-A)
 - [x] Font nel progetto e prima schermata terminale in stile ascii.rest
-- [ ] Portare gli altri componenti di ascii.rest su `AsciiGrid`: sparkline, progress bar, heatmap, gauge
+- [x] Sparkline e progress bar su `AsciiGrid`
+- [x] Heatmap e gauge su `AsciiGrid`
 - [ ] Definire il criterio di successo del prototipo (quante persone, cosa osservare)
 - [ ] Elenco delle variabili visibili e nascoste, con le relazioni tra loro
 - [ ] Lista delle anomalie scritte e delle soglie che le attivano

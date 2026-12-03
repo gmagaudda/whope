@@ -19,6 +19,12 @@ const BOX_STYLES := {
 	"ascii": "++++-|",
 }
 
+## Eight bar heights for sparklines, and eight widths for the tip of a progress bar.
+const SPARK := "▁▂▃▄▅▆▇█"
+const EIGHTHS := "▏▎▍▌▋▊▉█"
+## Heatmap density, from empty to full.
+const SHADES := " ·░▒▓█"
+
 @export var background := UiColors.BG
 
 var cols := 0
@@ -31,6 +37,11 @@ var _colors := PackedColorArray()
 
 func _init() -> void:
 	cell = Vector2(FONT.get_char_size(ord("M"), FONT_SIZE).x, FONT.get_height(FONT_SIZE))
+
+
+## A size set before entering the tree fires no RESIZED, so size the grid here too.
+func _ready() -> void:
+	_resize_grid()
 
 
 func _notification(what: int) -> void:
@@ -90,6 +101,65 @@ func box(x: int, y: int, w: int, h: int, style := "single", title := "", color :
 		put(x + w - 1, y + r, s[5], color)
 	if title != "":
 		put(x + 2, y, " " + title + " ", color)
+
+
+## One row of bars for the last w values, scaled to their own min..max
+## (or to lo..hi when given, so two lines can share a scale).
+func sparkline(x: int, y: int, w: int, values: PackedFloat32Array, color := UiColors.FG,
+		lo := NAN, hi := NAN) -> void:
+	var tail := values.slice(maxi(0, values.size() - w))
+	if tail.is_empty():
+		return
+	if is_nan(lo):
+		lo = Array(tail).min()
+	if is_nan(hi):
+		hi = Array(tail).max()
+	var line := ""
+	for v in tail:
+		# A flat series sits in the middle instead of dividing by zero.
+		var t := 0.5 if hi <= lo else clampf((v - lo) / (hi - lo), 0.0, 1.0)
+		line += SPARK[roundi(t * (SPARK.length() - 1))]
+	put(x, y, line, color)
+
+
+## A bar w cells wide that advances in eighths of a cell. Full only at ratio 1.
+func progress(x: int, y: int, w: int, ratio: float, color := UiColors.FG,
+		track_color := UiColors.DIM) -> void:
+	var eighths := floori(clampf(ratio, 0.0, 1.0) * w * 8)
+	var bar := "█".repeat(eighths / 8)
+	if eighths % 8:
+		bar += EIGHTHS[eighths % 8 - 1]
+	put(x, y, bar, color)
+	put(x + bar.length(), y, "░".repeat(w - bar.length()), track_color)
+
+
+## A w×h block of shade glyphs, one cell per value (row-major).
+## The scale is fixed (lo..hi), never fitted to the data: a self-normalising scale
+## makes a minor problem look as loud as a serious one (see "Overlay" in CONTEXT.md).
+## shortcut: one value per cell, so 64×64 needs 64 rows; pack two rows per cell with ▀▄ when the prototype grid needs it.
+func heatmap(x: int, y: int, w: int, h: int, values: PackedFloat32Array, color := UiColors.FG,
+		lo := 0.0, hi := 1.0) -> void:
+	for r in h:
+		var line := ""
+		for c in w:
+			var i := r * w + c
+			var t := 0.0 if i >= values.size() or hi <= lo else clampf((values[i] - lo) / (hi - lo), 0.0, 1.0)
+			line += SHADES[roundi(t * (SHADES.length() - 1))]
+		put(x, y + r, line, color)
+
+
+## A horizontal meter w cells wide: filled up to value (0..1), a tick at threshold,
+## and the whole thing in alarm_color once value reaches the threshold.
+func gauge(x: int, y: int, w: int, value: float, threshold := NAN, color := UiColors.FG,
+		alarm_color := UiColors.ALARM) -> void:
+	value = clampf(value, 0.0, 1.0)
+	var filled := roundi(value * w)
+	var alarm := not is_nan(threshold) and value >= threshold
+	var c := alarm_color if alarm else color
+	put(x, y, "━".repeat(filled), c)
+	put(x + filled, y, "─".repeat(w - filled), UiColors.DIM)
+	if not is_nan(threshold):
+		put(x + mini(w - 1, floori(clampf(threshold, 0.0, 1.0) * w)), y, "┃", c if alarm else UiColors.DIM)
 
 
 func _draw() -> void:
