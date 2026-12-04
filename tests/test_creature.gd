@@ -1,0 +1,68 @@
+extends SceneTree
+## Run: godot --headless --path . -s tests/test_creature.gd
+
+const STRUCTURE := ["body", "legs", "leg_style", "top", "arms", "eyes", "ring_eyes"]
+
+
+func _initialize() -> void:
+	var failures := 0
+
+	failures += _check(Creature.from_seed(42).render().get_data() == Creature.from_seed(42).render().get_data(),
+			"same seed, same creature")
+	var first := Creature.from_seed(0).render().get_data()
+	var differ := 0
+	for i in range(1, 21):
+		if Creature.from_seed(i).render().get_data() != first:
+			differ += 1
+	failures += _check(differ == 20, "different seeds give different creatures")
+
+	var allowed := Creature.PALETTE.duplicate()
+	allowed.append(Creature.EYE)
+	var bad_colour := false
+	var eyeless := 0
+	for size in Creature.SIZES.size():
+		for i in 50:
+			var c := Creature.from_seed(i, size)
+			var img := c.render()
+			failures += _check(img.get_height() == Creature.SIZES[size], "size class sets the height") if i == 0 else 0
+			var eyes := 0
+			for y in img.get_height():
+				for x in img.get_width():
+					var p := img.get_pixel(x, y)
+					if p.a == 0.0:
+						continue
+					if not allowed.any(func(a: Color) -> bool: return a.is_equal_approx(p)):
+						bad_colour = true
+					if p.is_equal_approx(Creature.EYE):
+						eyes += 1
+			if eyes == 0:
+				eyeless += 1
+	failures += _check(not bad_colour, "only palette colours and cream eyes")
+	failures += _check(eyeless == 0, "every creature has eyes (%d without)" % eyeless)
+
+	var parent := Creature.from_seed(5, 2)
+	parent.genome.companion = false
+	var w := parent.render().get_width()
+	parent.genome.companion = true
+	failures += _check(parent.render().get_width() > w, "a companion widens the sprite")
+
+	var kept := 0
+	var one_change := true
+	for i in 100:
+		var child := parent.mutate(i)
+		if child.genome.color == parent.genome.color:
+			kept += 1
+		var changed := STRUCTURE.filter(func(g: String) -> bool: return child.genome[g] != parent.genome[g])
+		one_change = one_change and changed.size() == 1 and child.genome["size"] == parent.genome["size"]
+	failures += _check(kept >= 80, "children keep the colour most of the time (%d/100)" % kept)
+	failures += _check(one_change, "each mutation changes exactly one part, never the size")
+
+	print("test_creature: %s" % ("OK" if failures == 0 else "%d FAILED" % failures))
+	quit(1 if failures else 0)
+
+
+func _check(cond: bool, label: String) -> int:
+	if not cond:
+		push_error("FAIL: " + label)
+		return 1
+	return 0

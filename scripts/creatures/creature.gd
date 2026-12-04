@@ -1,0 +1,252 @@
+class_name Creature
+extends RefCounted
+## A pixel-art creature built from parts chosen by a seed (see "Creature" in CONTEXT.md).
+## The genome is plain data so a checkpoint's creature can be stored, inherited and mutated;
+## render() turns it into an Image. One flat colour, cream eyes, holes show the background.
+
+## Saturated but warm, from the reference sheet: coral, olive, purple, petrol, ochre,
+## periwinkle, grass green, magenta pink, orange.
+const PALETTE := [
+	Color("#c9534c"), Color("#8fa33a"), Color("#7e57b2"), Color("#1f8c8a"), Color("#d9a12a"),
+	Color("#6f88d8"), Color("#3fae52"), Color("#d46ccc"), Color("#e07a3a"),
+]
+const EYE := Color("#e9dfb4")
+## Canvas side in pixels for each size class: act-1 models are tiny, frontier ones big.
+const SIZES := [9, 13, 17, 23]
+
+const BODIES := ["round", "tall", "wide"]
+const TOPS := ["none", "antennae", "horns", "stalks"]
+const ITEMS := ["none", "ball", "tool", "flower"]
+const LEGS := ["straight", "bent", "tentacles"]
+
+## color, size, body, legs (pairs 0..2), leg_style, top, arms, eyes (1..3), ring_eyes,
+## item, companion, quirk (seed for the small asymmetries).
+var genome := {}
+
+
+static func from_seed(seed_value: int, size := 1) -> Creature:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_value
+	var c := Creature.new()
+	c.genome = {
+		"color": rng.randi_range(0, PALETTE.size() - 1),
+		"size": size,
+		"body": BODIES[rng.randi_range(0, BODIES.size() - 1)],
+		"legs": rng.randi_range(0, 2),
+		"leg_style": LEGS[rng.randi_range(0, LEGS.size() - 1)],
+		"top": TOPS[rng.randi_range(0, TOPS.size() - 1)],
+		"arms": rng.randf() < 0.5,
+		"eyes": [1, 1, 2, 2, 3][rng.randi_range(0, 4)],
+		"ring_eyes": rng.randf() < 0.35,
+		"item": ITEMS[rng.randi_range(0, ITEMS.size() - 1)],
+		"companion": rng.randf() < 0.2,
+		"quirk": rng.randi(),
+	}
+	return c
+
+
+## A derived checkpoint's creature: the parent with one part changed and new small quirks.
+## The colour is kept nine times out of ten, so families stay readable on the git graph.
+func mutate(seed_value: int) -> Creature:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_value
+	var child := Creature.new()
+	child.genome = genome.duplicate()
+	var gene: String = ["body", "legs", "leg_style", "top", "arms", "eyes", "ring_eyes"][rng.randi_range(0, 6)]
+	# Draw donors until the part really changes, so every generation shows its mutation.
+	for i in 16:
+		var donor := Creature.from_seed(rng.randi(), genome["size"])
+		if donor.genome[gene] != genome[gene]:
+			child.genome[gene] = donor.genome[gene]
+			break
+	child.genome.quirk = rng.randi()
+	if rng.randf() < 0.1:
+		child.genome.color = (genome.color + 1) % PALETTE.size()
+	return child
+
+
+func render() -> Image:
+	var s: int = SIZES[genome["size"]]
+	var img := _render_body(s)
+	if not genome.companion:
+		return img
+	# A tiny copy beside it, same family: sub-agents or copies.
+	var small := Creature.new()
+	small.genome = genome.duplicate()
+	small.genome.merge({"size": 0, "companion": false, "item": "none", "arms": false}, true)
+	var pet := small._render_body(SIZES[0])
+	var out := Image.create(s + 1 + pet.get_width(), s, false, Image.FORMAT_RGBA8)
+	out.blit_rect(img, Rect2i(Vector2i.ZERO, img.get_size()), Vector2i.ZERO)
+	out.blit_rect(pet, Rect2i(Vector2i.ZERO, pet.get_size()), Vector2i(s + 1, s - pet.get_height()))
+	return out
+
+
+func _render_body(s: int) -> Image:
+	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
+	var col: Color = PALETTE[genome.color]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = genome.quirk
+	var thick := s >= 17
+	var cx := s / 2
+	var rx: float
+	var ry: float
+	match genome.body:
+		"tall":
+			rx = s * 0.17
+			ry = s * 0.3
+		"wide":
+			rx = s * 0.38
+			ry = s * 0.17
+		_:
+			rx = s * 0.28
+			ry = s * 0.22
+	rx = maxf(rx, 1.5)
+	# Without legs the body sits on the ground; with legs it stands on them.
+	var leg_len := 0 if genome.legs == 0 else maxi(2, roundi(s * 0.22))
+	var cy := s - 1 - leg_len - ry
+	var top := roundi(cy - ry)
+	var bottom := roundi(cy + ry)
+
+	_ellipse(img, cx, cy, rx, ry, col)
+
+	for pair: int in genome.legs:
+		var dx := roundi(rx * (0.35 + 0.45 * pair))
+		for side: int in [-1, 1]:
+			var x0: int = cx + side * dx
+			# Quirk: one leg may come out a pixel short.
+			var y1 := s - 1 - (1 if rng.randf() < 0.25 else 0)
+			match genome.leg_style:
+				"bent":
+					var knee := Vector2i(x0 + side * 2, bottom + 1)
+					_line(img, Vector2i(x0, bottom), knee, col, thick)
+					_line(img, knee, Vector2i(knee.x + side, y1), col, thick)
+				"tentacles":
+					# Wavy: drifts outwards, swinging a pixel every two rows.
+					for y in range(bottom, y1 + 1):
+						var t := y - bottom
+						_px(img, x0 + side * (t / 2) + (1 if (t / 2) % 2 else 0), y, col)
+						if thick:
+							_px(img, x0 + side * (t / 2) + (1 if (t / 2) % 2 else 0) + 1, y, col)
+				_:
+					_line(img, Vector2i(x0, bottom), Vector2i(x0 + side, y1), col, thick)
+
+	var tip_h := maxi(2, roundi(s * 0.25))
+	match genome.top:
+		"antennae", "stalks":
+			for side: int in [-1, 1]:
+				var base := Vector2i(cx + side * roundi(rx * 0.4), top)
+				var lean := side * (1 + rng.randi_range(0, 1))
+				var tip := Vector2i(base.x + lean, maxi(1, top - tip_h))
+				_line(img, base, tip, col)
+				if genome.top == "stalks":
+					_ring(img, tip.x, tip.y, EYE)
+				else:
+					_px(img, tip.x - side, tip.y, col)
+		"horns":
+			for side: int in [-1, 1]:
+				var base := Vector2i(cx + side * roundi(rx * 0.55), top)
+				var mid := Vector2i(base.x + side, top - tip_h / 2 - 1)
+				_line(img, base, mid, col)
+				_px(img, mid.x + side, mid.y - 1, col)
+
+	var arm_y := roundi(cy)
+	var hand := Vector2i(cx + roundi(rx) + 2, arm_y + 1)
+	if genome.arms:
+		for side: int in [-1, 1]:
+			var out := Vector2i(cx + side * (roundi(rx) + 2), arm_y)
+			_line(img, Vector2i(cx + side * roundi(rx), arm_y), out, col)
+			_px(img, out.x, out.y + 1, col)
+		hand = Vector2i(cx + roundi(rx) + 2, arm_y + 2)
+	else:
+		hand = Vector2i(mini(s - 2, cx + roundi(rx) + 2), bottom)
+	# The item sits on one side only: one of the asymmetries the reference has.
+	match genome.item:
+		"ball":
+			_ellipse(img, hand.x, hand.y + 1, 1.2, 1.2, col)
+		"tool":
+			_line(img, hand, Vector2i(hand.x, hand.y + 3), col)
+			_line(img, Vector2i(hand.x - 1, hand.y), Vector2i(hand.x + 1, hand.y), col)
+		"flower":
+			for d in [Vector2i(0, -1), Vector2i(-1, 0), Vector2i(1, 0), Vector2i(0, 1)]:
+				_px(img, hand.x + d.x, hand.y + d.y, col)
+			_px(img, hand.x, hand.y, EYE)
+			_px(img, hand.x, hand.y + 2, col)
+
+	_eyes(img, cx, roundi(cy - ry * 0.25), rx, s)
+
+	# Quirk: nibble one pixel off the body outline, so no creature is perfectly symmetric.
+	var nx := cx + (1 if rng.randf() < 0.5 else -1) * roundi(rx)
+	if img.get_pixel(nx, roundi(cy)).a > 0.0 and genome.body != "tall":
+		img.set_pixel(nx, roundi(cy), Color.TRANSPARENT)
+	return img
+
+
+## Cream eyes across the upper body. Dot eyes have a hole for a pupil on bigger creatures;
+## ring eyes are a cream ring around a hole. Holes are transparent: the background shows through.
+func _eyes(img: Image, cx: int, y: int, rx: float, s: int) -> void:
+	var n: int = genome.eyes
+	var ring: bool = genome.ring_eyes and s >= 13
+	# Dot eyes grow with the creature: 1 px, then 2×2, then a 3×4 cream blot with a tall pupil.
+	var w := 3 if ring or s >= 17 else (2 if s >= 13 else 1)
+	# Fewer eyes when the body is too narrow to hold them.
+	while n > 1 and n * (w + 1) - 1 > int(rx * 2):
+		n -= 1
+	var x := cx - (n * (w + 1) - 1) / 2
+	for i in n:
+		if ring:
+			_ring(img, x + 1, y, EYE)
+		elif w == 3:
+			for py in 4:
+				for px in 3:
+					_px(img, x + px, y - 1 + py, EYE)
+			_px(img, x + 1, y, Color.TRANSPARENT)
+			_px(img, x + 1, y + 1, Color.TRANSPARENT)
+		elif w == 2:
+			for p in [Vector2i(0, 0), Vector2i(1, 0), Vector2i(0, 1), Vector2i(1, 1)]:
+				_px(img, x + p.x, y + p.y, EYE)
+			_px(img, x + 1, y + 1, Color.TRANSPARENT)
+		else:
+			_px(img, x, y, EYE)
+		x += w + 1
+
+
+static func _px(img: Image, x: int, y: int, c: Color) -> void:
+	if x >= 0 and y >= 0 and x < img.get_width() and y < img.get_height():
+		img.set_pixel(x, y, c)
+
+
+static func _ellipse(img: Image, cx: float, cy: float, rx: float, ry: float, c: Color) -> void:
+	for y in range(floori(cy - ry), ceili(cy + ry) + 1):
+		for x in range(floori(cx - rx), ceili(cx + rx) + 1):
+			var dx := (x - cx) / rx
+			var dy := (y - cy) / ry
+			if dx * dx + dy * dy <= 1.0:
+				_px(img, x, y, c)
+
+
+static func _ring(img: Image, cx: int, cy: int, c: Color) -> void:
+	for d in [Vector2i(-1, -1), Vector2i(0, -1), Vector2i(1, -1), Vector2i(-1, 0), Vector2i(1, 0),
+			Vector2i(-1, 1), Vector2i(0, 1), Vector2i(1, 1)]:
+		_px(img, cx + d.x, cy + d.y, c)
+	_px(img, cx, cy, Color.TRANSPARENT)
+
+
+## Bresenham line; thick lines get a second pixel column, like the bigger sprites in the reference.
+static func _line(img: Image, a: Vector2i, b: Vector2i, c: Color, thick := false) -> void:
+	var d := (b - a).abs()
+	var step := Vector2i(signi(b.x - a.x), signi(b.y - a.y))
+	var err := d.x - d.y
+	var p := a
+	while true:
+		_px(img, p.x, p.y, c)
+		if thick:
+			_px(img, p.x + 1, p.y, c)
+		if p == b:
+			break
+		var e2 := 2 * err
+		if e2 > -d.y:
+			err -= d.y
+			p.x += step.x
+		if e2 < d.x:
+			err += d.x
+			p.y += step.y

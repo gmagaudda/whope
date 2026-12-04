@@ -35,6 +35,8 @@ var _codes := PackedInt32Array()
 var _colors := PackedColorArray()
 ## Pixel sprites drawn over the glyphs: [cell position, rows of "#"/".", colour].
 var _sprites: Array[Dictionary] = []
+## Pixel-art images drawn over the glyphs: [cell position, texture, pixel scale].
+var _images: Array[Dictionary] = []
 
 
 func _init() -> void:
@@ -68,6 +70,7 @@ func clear() -> void:
 	_codes.fill(32)
 	_colors.fill(UiColors.FG)
 	_sprites.clear()
+	_images.clear()
 	queue_redraw()
 
 
@@ -249,6 +252,14 @@ func sprite(x: int, y: int, rows: PackedStringArray, color := UiColors.FG) -> vo
 	queue_redraw()
 
 
+## Multi-colour pixel art (creatures) with its top-left corner at cell (x, y); fractions are
+## allowed, to line up bottoms. Each image pixel is a scale×scale square, never smoothed.
+## Transparent pixels show the grid behind.
+func image(x: float, y: float, tex: Texture2D, scale := 4) -> void:
+	_images.append({"pos": Vector2(x, y), "tex": tex, "scale": scale})
+	queue_redraw()
+
+
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), background)
 	# Centre the grid in the leftover pixels, snapped to whole pixels so glyphs stay crisp.
@@ -277,3 +288,6 @@ func _draw() -> void:
 			for c in px_rows[r].length():
 				if px_rows[r][c] == "#":
 					draw_rect(Rect2(origin + Vector2(c, r) * px, Vector2(px, px)), s.color)
+	for im in _images:
+		var tex: Texture2D = im.tex
+		draw_texture_rect(tex, Rect2(im.pos * cell, tex.get_size() * im.scale), false)
