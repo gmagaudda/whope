@@ -33,7 +33,7 @@ func _render() -> void:
 		_show(Creature.from_seed(_base + i, 2), i, 6, "#%d" % (_base + i))
 	put(2, 8, "growing with capacity", UiColors.DIM)
 	for size in Creature.SIZES.size():
-		_show(Creature.from_seed(_base, size), size, 13, "size %d" % size)
+		_show(Creature.from_seed(_base, size), size, 13, "size %d" % size, size * 3)
 	put(2, 15, "lineage", UiColors.DIM)
 	var c := Creature.from_seed(_base + 7, 2)
 	for i in n:
@@ -42,8 +42,9 @@ func _render() -> void:
 
 
 ## Creature in slot i, standing on row `ground`, with a caption under it.
-func _show(c: Creature, i: int, ground: int, caption: String) -> void:
+## extra: cells added to the slot's x, so wider creatures don't overlap the next one.
+func _show(c: Creature, i: int, ground: int, caption: String, extra := 0) -> void:
 	var tex := ImageTexture.create_from_image(c.render())
-	var x := 2 + i * SLOT
+	var x := 2 + i * SLOT + extra
 	image(x, ground - tex.get_height() * SCALE / cell.y, tex, SCALE)
 	put(x, ground, caption, UiColors.DIM)

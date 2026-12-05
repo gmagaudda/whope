@@ -11,12 +11,42 @@ const PALETTE := [
 	Color("#6f88d8"), Color("#3fae52"), Color("#d46ccc"), Color("#e07a3a"),
 ]
 const EYE := Color("#e9dfb4")
-## Canvas side in pixels for each size class: act-1 models are tiny, frontier ones big.
-const SIZES := [9, 13, 17, 23]
+## Canvas side in pixels for each size class: act-1 models are tiny, frontier ones big
+## (31 px: the biggest, for close-ups such as the inspection panel).
+const SIZES := [9, 13, 17, 23, 31]
 
 const BODIES := ["round", "tall", "wide"]
 const TOPS := ["none", "antennae", "horns", "stalks"]
-const ITEMS := ["none", "ball", "tool", "flower"]
+const ITEMS := ["none", "ball", "tool", "flower", "key", "lens", "horn", "fish"]
+## Hand-drawn item sprites, one or more variants each (the quirk picks one). "#" body colour,
+## "o" cream, "." empty. Holes and cut-outs make them read as objects, as in the reference.
+const ITEM_ART := {
+	"ball": [
+		[".###.", "#####", "#####", "#####", ".###."],
+		[".###.", "##.##", "#...#", "##.##", ".###."],
+	],
+	"tool": [
+		["#####", "#####", "..#..", "..#..", "..#.."],
+		["#.#", "###", ".#.", ".#.", ".#."],
+	],
+	"flower": [
+		[".#.#.", "##o##", ".#.#.", "..#..", ".##.."],
+		["#.#.#", "#####", ".###.", "..#..", "..##."],
+	],
+	"key": [
+		[".##.......", "#..#######", "#..#..#.#.", ".##......."],
+		[".#.", "#.#", ".#.", ".#.", ".##", ".#.", ".##"],
+	],
+	"lens": [
+		[".###.", "#ooo#", "#ooo#", ".####", "....#"],
+	],
+	"horn": [
+		[".....##", "...##.#", "###...#", "...##.#", ".....##"],
+	],
+	"fish": [
+		["..###...", ".#####.#", "#.######", ".#####.#", "..###..."],
+	],
+}
 const LEGS := ["straight", "bent", "tentacles"]
 
 ## color, size, body, legs (pairs 0..2), leg_style, top, arms, eyes (1..3), ring_eyes,
@@ -75,21 +105,26 @@ func render() -> Image:
 	small.genome = genome.duplicate()
 	small.genome.merge({"size": 0, "companion": false, "item": "none", "arms": false}, true)
 	var pet := small._render_body(SIZES[0])
-	var out := Image.create(s + 1 + pet.get_width(), s, false, Image.FORMAT_RGBA8)
+	var out := Image.create(img.get_width() + 1 + pet.get_width(), s, false, Image.FORMAT_RGBA8)
 	out.blit_rect(img, Rect2i(Vector2i.ZERO, img.get_size()), Vector2i.ZERO)
-	out.blit_rect(pet, Rect2i(Vector2i.ZERO, pet.get_size()), Vector2i(s + 1, s - pet.get_height()))
+	out.blit_rect(pet, Rect2i(Vector2i.ZERO, pet.get_size()), Vector2i(img.get_width() + 1, s - pet.get_height()))
 	return out
 
 
 func _render_body(s: int) -> Image:
-	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
+	# Room on the right for a held item: the full body leaves none inside the square.
+	var img := Image.create(s + 3 + 10 * _item_scale(s), s, false, Image.FORMAT_RGBA8)
 	var col: Color = PALETTE[genome.color]
 	var rng := RandomNumberGenerator.new()
 	rng.seed = genome.quirk
-	var thick := s >= 17
+	# Limbs are always two pixels wide: thin ones read as spindly next to a full body.
+	var thick := true
 	var cx := s / 2
 	var rx: float
 	var ry: float
+	# A superellipse (|x|^p + |y|^p <= 1, p > 2) fills its corners: rounder-looking, less pointy.
+	const POWER := 2.6
+	const FAT := 1.4
 	match genome.body:
 		"tall":
 			rx = s * 0.17
@@ -100,14 +135,15 @@ func _render_body(s: int) -> Image:
 		_:
 			rx = s * 0.28
 			ry = s * 0.22
-	rx = maxf(rx, 1.5)
+	rx = minf(maxf(rx * FAT, 1.5), s / 2.0 - 1.0)
+	ry = minf(ry * FAT, s * 0.42)
 	# Without legs the body sits on the ground; with legs it stands on them.
-	var leg_len := 0 if genome.legs == 0 else maxi(2, roundi(s * 0.22))
+	var leg_len := 0 if genome.legs == 0 else maxi(2, roundi(s * 0.12))
 	var cy := s - 1 - leg_len - ry
 	var top := roundi(cy - ry)
 	var bottom := roundi(cy + ry)
 
-	_ellipse(img, cx, cy, rx, ry, col)
+	_ellipse(img, cx, cy, rx, ry, col, POWER)
 
 	for pair: int in genome.legs:
 		var dx := roundi(rx * (0.35 + 0.45 * pair))
@@ -150,27 +186,26 @@ func _render_body(s: int) -> Image:
 				_px(img, mid.x + side, mid.y - 1, col)
 
 	var arm_y := roundi(cy)
-	var hand := Vector2i(cx + roundi(rx) + 2, arm_y + 1)
 	if genome.arms:
 		for side: int in [-1, 1]:
 			var out := Vector2i(cx + side * (roundi(rx) + 2), arm_y)
 			_line(img, Vector2i(cx + side * roundi(rx), arm_y), out, col)
 			_px(img, out.x, out.y + 1, col)
-		hand = Vector2i(cx + roundi(rx) + 2, arm_y + 2)
-	else:
-		hand = Vector2i(mini(s - 2, cx + roundi(rx) + 2), bottom)
-	# The item sits on one side only: one of the asymmetries the reference has.
-	match genome.item:
-		"ball":
-			_ellipse(img, hand.x, hand.y + 1, 1.2, 1.2, col)
-		"tool":
-			_line(img, hand, Vector2i(hand.x, hand.y + 3), col)
-			_line(img, Vector2i(hand.x - 1, hand.y), Vector2i(hand.x + 1, hand.y), col)
-		"flower":
-			for d in [Vector2i(0, -1), Vector2i(-1, 0), Vector2i(1, 0), Vector2i(0, 1)]:
-				_px(img, hand.x + d.x, hand.y + d.y, col)
-			_px(img, hand.x, hand.y, EYE)
-			_px(img, hand.x, hand.y + 2, col)
+	# The item sits on one side only, a pixel away from the body: one of the reference's asymmetries.
+	if genome.item != "none":
+		var variants: Array = ITEM_ART[genome.item]
+		var art: Array = variants[genome.quirk % variants.size()]
+		var k := _item_scale(s)
+		var h := art.size() * k
+		# Held at arm height with arms; otherwise standing on the ground beside the creature.
+		var y0 := clampi(arm_y + 1 - h / 2, 0, s - h) if genome.arms else s - h
+		var x0 := ceili(cx + rx) + 2
+		for row in art.size():
+			var line: String = art[row]
+			for c in line.length():
+				if line[c] != ".":
+					for i in k * k:
+						_px(img, x0 + c * k + i % k, y0 + row * k + i / k, EYE if line[c] == "o" else col)
 
 	_eyes(img, cx, roundi(cy - ry * 0.25), rx, s)
 
@@ -178,7 +213,8 @@ func _render_body(s: int) -> Image:
 	var nx := cx + (1 if rng.randf() < 0.5 else -1) * roundi(rx)
 	if img.get_pixel(nx, roundi(cy)).a > 0.0 and genome.body != "tall":
 		img.set_pixel(nx, roundi(cy), Color.TRANSPARENT)
-	return img
+	# Trim the unused right margin; the left edge stays put so bodies keep their position.
+	return img.get_region(Rect2i(0, 0, maxi(s, img.get_used_rect().end.x), s))
 
 
 ## Cream eyes across the upper body. Dot eyes have a hole for a pupil on bigger creatures;
@@ -210,17 +246,22 @@ func _eyes(img: Image, cx: int, y: int, rx: float, s: int) -> void:
 		x += w + 1
 
 
+## Item pixels per art pixel: items grow with the creature, 1× up to 13 px, 3× at 31 px.
+static func _item_scale(s: int) -> int:
+	return maxi(1, roundi(s / 11.0))
+
+
 static func _px(img: Image, x: int, y: int, c: Color) -> void:
 	if x >= 0 and y >= 0 and x < img.get_width() and y < img.get_height():
 		img.set_pixel(x, y, c)
 
 
-static func _ellipse(img: Image, cx: float, cy: float, rx: float, ry: float, c: Color) -> void:
+static func _ellipse(img: Image, cx: float, cy: float, rx: float, ry: float, c: Color, power := 2.0) -> void:
 	for y in range(floori(cy - ry), ceili(cy + ry) + 1):
 		for x in range(floori(cx - rx), ceili(cx + rx) + 1):
 			var dx := (x - cx) / rx
 			var dy := (y - cy) / ry
-			if dx * dx + dy * dy <= 1.0:
+			if pow(absf(dx), power) + pow(absf(dy), power) <= 1.0:
 				_px(img, x, y, c)
 
 
