@@ -417,7 +417,7 @@ Ogni agente del gioco (il modello principale, i modelli rilasciati, le varianti,
 
 - **Eredità**: un checkpoint derivato da un altro eredita gran parte delle parti e del colore. Il git graph diventa anche un albero genealogico.
 - **Dimensione**: cresce con la capacità. I modelli dell'atto 1 sono minuscoli, quelli di frontiera grandi e pieni di dettagli.
-- **Oggetto in mano**: corrisponde ai permessi sugli strumenti. Una creatura con un attrezzo che non le hai dato è una traccia.
+- **Oggetto in mano**: corrisponde ai permessi sugli strumenti. Una creatura con un attrezzo che non le hai dato è una traccia. Chiave = file, lente = web, martello o chiave inglese = esecuzione di codice, megafono = invio di messaggi verso l'esterno. Ne tiene uno solo: lo strumento più rischioso, e prima di tutti uno che usa senza permesso. Senza strumenti tiene un giocattolo dal seed (palla, fiore, pesce) o niente: non significa nulla, così il giocatore impara che contano solo gli attrezzi.
 - **Compagno accanto**: sub-agenti o copie. Il replicatore ne ha sempre uno in più di quanti dovrebbe.
 - **Varianti**: mutazioni piccole rispetto al genitore. L'archetipo si legge in dettagli che solo chi ha studiato le varianti riconosce, come un occhio in più che compare solo ogni tanto.
 
@@ -718,7 +718,8 @@ Spunti di design dal catalogo di simgrammar: vedi "Lezioni dai simulation game".
 - [ ] Albero delle tecniche dell'atto 1 (blocchi dell'architettura, ablazioni, paper)
 - [x] Generatore procedurale delle creature (parti, palette, eredità dal checkpoint): `Creature` in `scripts/creatures/creature.gd`, prova in `scenes/creatures.tscn`
 - [x] Creature: animazioni (ferme, camminano, dormono, festeggiano, si agitano): `Creature.frame(state, t)`, prova in `scenes/creature_anim.tscn`
-- [ ] Creature: collegamento al seed vero del checkpoint e allo stato reale dell'agente; l'oggetto in mano legato ai permessi sugli strumenti
+- [x] Creature: l'oggetto in mano legato ai permessi sugli strumenti (`granted`, `used`, `held_item()`)
+- [ ] Creature: collegamento al seed vero del checkpoint, allo stato reale dell'agente e ai permessi reali della sandbox
 - [ ] Modello dei due orologi (clima e rischio IA)
 - [x] Decidere tra chat con LLM locale o a template (deciso: LLM locale ibrido con template come piano B)
 - [ ] Allenare il GPT minuscolo e pre-generare i campioni dei checkpoint (livello 1)

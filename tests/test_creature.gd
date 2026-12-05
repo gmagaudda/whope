@@ -72,6 +72,20 @@ func _initialize() -> void:
 	for state in Creature.STATES:
 		failures += _check(anim.frame(state, 0.5).image.get_height() == Creature.SIZES[2], "%s keeps the size" % state)
 
+	var agent := Creature.from_seed(8, 2)
+	failures += _check(agent.held_item() in Creature.TOYS, "no tools: a toy")
+	agent.granted = ["files", "web"]
+	failures += _check(agent.held_item() == "lens", "the riskiest granted tool shows")
+	agent.used = ["files", "messages"]
+	failures += _check(agent.held_item() == "horn", "an ungranted tool in use shows first")
+	agent.granted.append("messages")
+	failures += _check(agent.held_item() == "horn", "a granted one shows the same item")
+	var with_tool := agent.render().get_data()
+	agent.granted.clear()
+	agent.used.clear()
+	agent.genome.item = "none"
+	failures += _check(agent.render().get_data() != with_tool, "the item is drawn")
+
 	print("test_creature: %s" % ("OK" if failures == 0 else "%d FAILED" % failures))
 	quit(1 if failures else 0)
 

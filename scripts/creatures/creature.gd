@@ -17,7 +17,12 @@ const SIZES := [9, 13, 17, 23, 31]
 
 const BODIES := ["round", "tall", "wide"]
 const TOPS := ["none", "antennae", "horns", "stalks"]
-const ITEMS := ["none", "ball", "tool", "flower", "key", "lens", "horn", "fish"]
+## What a creature holds when its agent has no tools: toys, from the seed. They mean nothing,
+## so the player learns that only tools (below) carry information.
+const TOYS := ["none", "none", "ball", "flower", "fish"]
+## Tool permission → the item that shows it, from least to most risky. The creature holds one
+## item: the riskiest tool it has, see held_item().
+const TOOL_ITEMS := {"files": "key", "web": "lens", "code": "tool", "messages": "horn"}
 ## Hand-drawn item sprites, one or more variants each (the quirk picks one). "#" body colour,
 ## "o" cream, "." empty. Holes and cut-outs make them read as objects, as in the reference.
 const ITEM_ART := {
@@ -52,6 +57,10 @@ const LEGS := ["straight", "bent", "tentacles"]
 ## color, size, body, legs (pairs 0..2), leg_style, top, arms, eyes (1..3), ring_eyes,
 ## item, companion, quirk (seed for the small asymmetries).
 var genome := {}
+## Tool permissions the player granted this agent, and the tools it has actually been seen
+## using (keys of TOOL_ITEMS). Set by the sandbox, not inherited: they belong to the deployment.
+var granted: Array[String] = []
+var used: Array[String] = []
 
 
 static func from_seed(seed_value: int, size := 1) -> Creature:
@@ -68,7 +77,7 @@ static func from_seed(seed_value: int, size := 1) -> Creature:
 		"arms": rng.randf() < 0.5,
 		"eyes": [1, 1, 2, 2, 3][rng.randi_range(0, 4)],
 		"ring_eyes": rng.randf() < 0.35,
-		"item": ITEMS[rng.randi_range(0, ITEMS.size() - 1)],
+		"item": TOYS[rng.randi_range(0, TOYS.size() - 1)],
 		"companion": rng.randf() < 0.2,
 		"quirk": rng.randi(),
 	}
@@ -93,6 +102,21 @@ func mutate(seed_value: int) -> Creature:
 	if rng.randf() < 0.1:
 		child.genome.color = (genome.color + 1) % PALETTE.size()
 	return child
+
+
+## The item in the creature's hand. A tool it uses without permission comes first: a creature
+## holding something you never gave it is the trace (see "Creature" in CONTEXT.md). Otherwise
+## the riskiest granted tool, and with no tools its toy.
+func held_item() -> String:
+	var tools := TOOL_ITEMS.keys()
+	tools.reverse()
+	for tool: String in tools:
+		if tool in used and tool not in granted:
+			return TOOL_ITEMS[tool]
+	for tool: String in tools:
+		if tool in granted:
+			return TOOL_ITEMS[tool]
+	return genome.item
 
 
 ## The states an agent's creature can be in (see "Creature" in CONTEXT.md).
@@ -242,8 +266,9 @@ func _render_body(s: int, pose := {}) -> Image:
 			_line(img, Vector2i(cx + side * roundi(rx), arm_y), out, col)
 			_px(img, out.x, out.y + (-1 if pose.get("arms_up", false) else 1), col)
 	# The item sits on one side only, a pixel away from the body: one of the reference's asymmetries.
-	if genome.item != "none":
-		var variants: Array = ITEM_ART[genome.item]
+	var item := held_item()
+	if item != "none":
+		var variants: Array = ITEM_ART[item]
 		var art: Array = variants[genome.quirk % variants.size()]
 		var k := _item_scale(s)
 		var h := art.size() * k
