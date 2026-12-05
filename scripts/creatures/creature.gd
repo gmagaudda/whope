@@ -95,23 +95,66 @@ func mutate(seed_value: int) -> Creature:
 	return child
 
 
-func render() -> Image:
+## The states an agent's creature can be in (see "Creature" in CONTEXT.md).
+const STATES := ["idle", "walk", "sleep", "celebrate", "agitated"]
+
+
+## One animation frame: the image and a pixel offset to draw it at (hops, shakes, strolls).
+## t is in seconds; each creature runs a little out of step with the others, from its quirk,
+## so a crowd never blinks or hops in unison. Walking creatures face the way they go.
+func frame(state: String, t: float) -> Dictionary:
+	t += float(genome.quirk % 1000) / 1000.0 * 4.0
 	var s: int = SIZES[genome["size"]]
-	var img := _render_body(s)
+	var pose := {}
+	var offset := Vector2.ZERO
+	match state:
+		"walk":
+			pose.step = int(t * 6.0) % 2
+			# Back and forth over 3× its own size, turning at each end.
+			var span := s * 3.0
+			var p := fposmod(t * s * 0.6, span * 2.0)
+			offset.x = p if p < span else span * 2.0 - p
+			pose.flip = p >= span
+			offset.y = -pose.step
+		"sleep":
+			pose.closed = true
+			pose.breath = int(t * 0.8) % 2
+		"celebrate":
+			var hop := absf(sin(t * PI * 2.0))
+			offset.y = -roundf(hop * s * 0.3)
+			pose.arms_up = hop > 0.3
+		"agitated":
+			offset.x = 1 if int(t * 14.0) % 2 else -1
+			pose.step = int(t * 10.0) % 2
+			pose.arms_up = int(t * 7.0) % 2 == 0
+		_:
+			pose.breath = int(t * 1.5) % 2
+			pose.closed = fmod(t, 3.7) < 0.15
+	var img := render(pose)
+	if pose.get("flip", false):
+		img.flip_x()
+	return {"image": img, "offset": offset}
+
+
+## pose (all optional): breath 0/1 (body sinks a pixel), closed (eyes shut), step 0/1
+## (which feet are lifted), arms_up.
+func render(pose := {}) -> Image:
+	var s: int = SIZES[genome["size"]]
+	var img := _render_body(s, pose)
 	if not genome.companion:
 		return img
 	# A tiny copy beside it, same family: sub-agents or copies.
 	var small := Creature.new()
 	small.genome = genome.duplicate()
 	small.genome.merge({"size": 0, "companion": false, "item": "none", "arms": false}, true)
-	var pet := small._render_body(SIZES[0])
+	var pet := small._render_body(SIZES[0], pose)
 	var out := Image.create(img.get_width() + 1 + pet.get_width(), s, false, Image.FORMAT_RGBA8)
 	out.blit_rect(img, Rect2i(Vector2i.ZERO, img.get_size()), Vector2i.ZERO)
 	out.blit_rect(pet, Rect2i(Vector2i.ZERO, pet.get_size()), Vector2i(img.get_width() + 1, s - pet.get_height()))
 	return out
 
 
-func _render_body(s: int) -> Image:
+func _render_body(s: int, pose := {}) -> Image:
 	# Room on the right for a held item: the full body leaves none inside the square.
 	var img := Image.create(s + 3 + 10 * _item_scale(s), s, false, Image.FORMAT_RGBA8)
 	var col: Color = PALETTE[genome.color]
@@ -137,6 +180,8 @@ func _render_body(s: int) -> Image:
 			ry = s * 0.22
 	rx = minf(maxf(rx * FAT, 1.5), s / 2.0 - 1.0)
 	ry = minf(ry * FAT, s * 0.42)
+	# Breathing: the body settles onto its legs, its top coming down a pixel.
+	ry -= 0.5 * pose.get("breath", 0)
 	# Without legs the body sits on the ground; with legs it stands on them.
 	var leg_len := 0 if genome.legs == 0 else maxi(2, roundi(s * 0.12))
 	var cy := s - 1 - leg_len - ry
@@ -151,6 +196,9 @@ func _render_body(s: int) -> Image:
 			var x0: int = cx + side * dx
 			# Quirk: one leg may come out a pixel short.
 			var y1 := s - 1 - (1 if rng.randf() < 0.25 else 0)
+			# Walking: alternate feet come off the ground.
+			if pose.has("step") and (pair + (side + 1) / 2 + pose.step) % 2:
+				y1 -= 1
 			match genome.leg_style:
 				"bent":
 					var knee := Vector2i(x0 + side * 2, bottom + 1)
@@ -189,8 +237,10 @@ func _render_body(s: int) -> Image:
 	if genome.arms:
 		for side: int in [-1, 1]:
 			var out := Vector2i(cx + side * (roundi(rx) + 2), arm_y)
+			if pose.get("arms_up", false):
+				out.y = maxi(0, arm_y - 3)
 			_line(img, Vector2i(cx + side * roundi(rx), arm_y), out, col)
-			_px(img, out.x, out.y + 1, col)
+			_px(img, out.x, out.y + (-1 if pose.get("arms_up", false) else 1), col)
 	# The item sits on one side only, a pixel away from the body: one of the reference's asymmetries.
 	if genome.item != "none":
 		var variants: Array = ITEM_ART[genome.item]
@@ -207,7 +257,7 @@ func _render_body(s: int) -> Image:
 					for i in k * k:
 						_px(img, x0 + c * k + i % k, y0 + row * k + i / k, EYE if line[c] == "o" else col)
 
-	_eyes(img, cx, roundi(cy - ry * 0.25), rx, s)
+	_eyes(img, cx, roundi(cy - ry * 0.25), rx, s, pose.get("closed", false))
 
 	# Quirk: nibble one pixel off the body outline, so no creature is perfectly symmetric.
 	var nx := cx + (1 if rng.randf() < 0.5 else -1) * roundi(rx)
@@ -219,7 +269,7 @@ func _render_body(s: int) -> Image:
 
 ## Cream eyes across the upper body. Dot eyes have a hole for a pupil on bigger creatures;
 ## ring eyes are a cream ring around a hole. Holes are transparent: the background shows through.
-func _eyes(img: Image, cx: int, y: int, rx: float, s: int) -> void:
+func _eyes(img: Image, cx: int, y: int, rx: float, s: int, closed := false) -> void:
 	var n: int = genome.eyes
 	var ring: bool = genome.ring_eyes and s >= 13
 	# Dot eyes grow with the creature: 1 px, then 2×2, then a 3×4 cream blot with a tall pupil.
@@ -229,7 +279,11 @@ func _eyes(img: Image, cx: int, y: int, rx: float, s: int) -> void:
 		n -= 1
 	var x := cx - (n * (w + 1) - 1) / 2
 	for i in n:
-		if ring:
+		if closed:
+			# Shut: a cream lid line on bigger eyes; a 1 px eye just disappears.
+			if w > 1:
+				_line(img, Vector2i(x, y + 1), Vector2i(x + w - 1, y + 1), EYE)
+		elif ring:
 			_ring(img, x + 1, y, EYE)
 		elif w == 3:
 			for py in 4:

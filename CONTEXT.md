@@ -717,7 +717,8 @@ Spunti di design dal catalogo di simgrammar: vedi "Lezioni dai simulation game".
 - [ ] Lista dei bug reali usabili come falsi positivi
 - [ ] Albero delle tecniche dell'atto 1 (blocchi dell'architettura, ablazioni, paper)
 - [x] Generatore procedurale delle creature (parti, palette, eredità dal checkpoint): `Creature` in `scripts/creatures/creature.gd`, prova in `scenes/creatures.tscn`
-- [ ] Creature: animazioni (dormono, si muovono, festeggiano, si agitano) e collegamento al seed vero del checkpoint
+- [x] Creature: animazioni (ferme, camminano, dormono, festeggiano, si agitano): `Creature.frame(state, t)`, prova in `scenes/creature_anim.tscn`
+- [ ] Creature: collegamento al seed vero del checkpoint e allo stato reale dell'agente; l'oggetto in mano legato ai permessi sugli strumenti
 - [ ] Modello dei due orologi (clima e rischio IA)
 - [x] Decidere tra chat con LLM locale o a template (deciso: LLM locale ibrido con template come piano B)
 - [ ] Allenare il GPT minuscolo e pre-generare i campioni dei checkpoint (livello 1)

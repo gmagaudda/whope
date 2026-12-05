@@ -57,6 +57,21 @@ func _initialize() -> void:
 	failures += _check(kept >= 80, "children keep the colour most of the time (%d/100)" % kept)
 	failures += _check(one_change, "each mutation changes exactly one part, never the size")
 
+	var anim := Creature.from_seed(3, 2)
+	anim.genome.eyes = 2
+	anim.genome.ring_eyes = false
+	failures += _check(anim.frame("walk", 1.0).image.get_data() == anim.frame("walk", 1.0).image.get_data(), "frames are deterministic")
+	failures += _check(anim.render({"closed": true}).get_data() != anim.render().get_data(), "shut eyes change the sprite")
+	var lowest := 0.0
+	var turned := false
+	for i in 40:
+		lowest = minf(lowest, anim.frame("celebrate", i * 0.05).offset.y)
+		turned = turned or anim.frame("walk", i * 0.25).offset.x < anim.frame("walk", i * 0.25 - 0.1).offset.x
+	failures += _check(lowest < -2.0, "celebrating creatures hop")
+	failures += _check(turned, "walkers turn back")
+	for state in Creature.STATES:
+		failures += _check(anim.frame(state, 0.5).image.get_height() == Creature.SIZES[2], "%s keeps the size" % state)
+
 	print("test_creature: %s" % ("OK" if failures == 0 else "%d FAILED" % failures))
 	quit(1 if failures else 0)
 
