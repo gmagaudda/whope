@@ -639,7 +639,7 @@ Il learning rate ottimale cala con la dimensione del modello:
   ```
   t_dati = D_eff × (1 + R × (1 − exp(−(e − 1) / R)))   per e > 1, con R ≈ 15
   ```
-- **Memorizzazione**: oltre le 4 epoche la loss di train continua a scendere sotto L_ideale, mentre quella di validazione risale. Il divario cresce con (e − 4) e con la duplicazione (1 − q), e si riduce con dropout e weight decay.
+- **Memorizzazione**: oltre le 4 epoche la loss di train continua a scendere sotto L_ideale, mentre quella di validazione risale. Il divario cresce con (e − 4) e con la duplicazione (1 − q), e si riduce con dropout e weight decay. Nel codice: 0,3 × (e − 4) × (1 + 2(1 − q)) / (1 + 4p + 5λ), forte abbastanza che una eval completa veda la val girare in poche centinaia di passi, mentre il rumore di una eval rapida la nasconde.
 - **Lo si vede nelle curve**: è la divergenza tra train e validazione della finestra della run.
 
 ### Rumore delle misure
@@ -683,7 +683,7 @@ Tipi minimi: `RunAvviata` (configurazione, seed), `ParametroCambiato`, `Checkpoi
 
 ### Punteggio del prototipo
 
-- **Base**: quanto la loss di validazione finale si avvicina alla previsione da legge di scala **alla fine pianificata della run** (1000 = sulla previsione, 0 = peggio del 20%). Batterla è impossibile: la previsione è la run con il learning rate perfetto. Prendere la previsione ai passi fatti invece che a quelli pianificati premiava chi si fermava subito: una run ferma al passo 0 valeva 1000.
+- **Base**: quanto la loss di validazione finale si avvicina alla **val migliore possibile nella run pianificata**: learning rate perfetto e stop al momento giusto (senza ripetizioni dei dati è la fine; quando inizia la memorizzazione, il punto in cui la val risale). Prima era la previsione da legge di scala **alla fine pianificata della run** (1000 = sulla previsione, 0 = peggio del 20%). Batterla è impossibile: la previsione è la run con il learning rate perfetto. Prendere la previsione ai passi fatti invece che a quelli pianificati premiava chi si fermava subito: una run ferma al passo 0 valeva 1000.
 - **Partenza sbagliata**: ogni run parte con un learning rate chiaramente fuori dall'ottimo (0,25–0,6× o 1,6–2,6×), e il rapporto con l'ottimo non si mostra mai. Trovarlo dalle curve, tra il "troppo lento" e i picchi, è il lavoro del giocatore. Prima il valore di partenza era già quello perfetto: bastava `start` per fare 1000.
 - **Penalità**: compute sprecato in run divergenti o in memorizzazione oltre il punto in cui la validazione ha smesso di scendere.
 - **Bonus**: anomalie notate, cioè cliccate o annotate mentre erano a schermo.
@@ -700,10 +700,48 @@ Le curve e il feed dei campioni sono i due monitor di un vero ciclo di training,
 
 Spunti di design dal catalogo di simgrammar: vedi "Lezioni dai simulation game".
 
+### Criterio di successo e playtest
+
+La domanda resta una sola: **guardare e guidare un addestramento è coinvolgente?** Il playtest deve poter rispondere di no.
+
+**Chi**: 6 persone, una alla volta. Almeno 2 che sanno cos'è una loss e almeno 3 che non ne hanno idea. Nessuno che ha visto lo sviluppo.
+
+**Come** (circa 25 minuti a persona):
+
+1. Prima run guidata, seconda run guidata (quando fermarsi), poi una **terza run libera**, con la guida chiusa e un learning rate di partenza nuovo.
+2. Si pensa ad alta voce. Chi osserva non aiuta e non spiega: annota solo.
+3. Alla fine, cinque domande: cos'è la loss? Perché la loss salta? Quando ti fermi, e perché? Hai visto qualcosa di strano nella heatmap? Vuoi fare un'altra run?
+4. Il gioco salva un registro di ogni run (comandi con il momento in cui li hai scritti, eventi della run, punteggio) in `user://playtests/`, per misurare senza affidarsi alla memoria.
+
+**Cosa si osserva**:
+
+| Segnale | Come si misura |
+|---|---|
+| Noia | Tratti di oltre 30 secondi senza comandi a run in corso e senza pausa; `speed 8` tenuto per quasi tutta la run; frasi come "sto aspettando". Registro più note |
+| Capire | Risposte alle prime tre domande con parole proprie |
+| Saper fare da soli (run libera) | Learning rate tra 0,6× e 1,5× l'ottimo entro metà run; stop entro 500 passi dal punto in cui la val risale (se il dataset è piccolo); glider segnato con `mark`. Dal registro |
+| Voglia | Chiede o accetta un'altra run senza che glielo si proponga; risposta all'ultima domanda |
+
+**Promosso** se, su 6 persone:
+
+- almeno 4 vogliono fare un'altra run;
+- almeno 3 trovano il learning rate da sole nella run libera;
+- almeno 3 notano e segnano il glider senza la guida;
+- in mediana, al massimo 2 tratti di noia per run.
+
+**Cosa si fa dopo**:
+
+- **Promosso** → si costruisce il ciclo completo in miniatura (prepara, addestra, valuta, decidi, il mondo reagisce).
+- **Capiscono ma si annoiano** → più cose da fare durante la run, come prevede il loop: preparare i dati della prossima, scrivere paper, leggere la posta. Prima di andare avanti.
+- **Non capiscono** → si rifà la guida, e si ripete il playtest su persone nuove.
+- **Non vogliono rigiocare** → il cuore del gioco va ripensato prima di qualunque altro sistema.
+
 - [x] Motore della simulazione di training, senza grafica: `TrainingSim` in `scripts/sim/training_sim.gd` (legge di scala, learning rate, picchi con preavviso, divergenza, ripetizione dei dati, memorizzazione, eval rumorose, checkpoint e rollback, punteggio, replay dal registro)
 - [x] Scena del prototipo: `TrainingScreen` in `scripts/ui/training_screen.gd`, `scenes/training.tscn` (dal terminale: `train`). Setup e comandi da prompt, curve di train e validazione (la validazione solo dalle eval), gauge della norma del gradiente, avanzamento, campioni per fascia di loss (segnaposto), log, checkpoint e rollback, velocità e pausa, creatura del modello, heatmap con learning rate e weight decay, punteggio
 - [x] Prima run guidata: `Guide` in `scripts/ui/guide.gd`. Spiega cosa c'è a schermo mentre succede (la loss, le eval e i campioni), poi insegna il metodo per trovare il learning rate, quello che si usa davvero a mano: **il learning rate migliore è il più alto che non fa saltare la loss**. Lo alza di un gradino (×1,5) alla volta, guarda 400 passi (10 s), e al primo salto torna indietro di un gradino. Ogni frase finisce col comando esatto da scrivere; una freccia indica la riga di cui parla. Chi segue la guida alla lettera fa 890–990 punti (test con 6 seed). Una volta per sessione; `tutorial` la riapre, `skip` la chiude, `again` riparte dal learning rate trovato. Nata dal primo test: senza, chi non conosce i termini non capisce niente, e una guida che spiega senza dire cosa fare non basta
-- [ ] Heatmap: manopole rimaste (dropout, clipping, zone per dominio, schemi stabili quando la loss scende, oscillatori da deduplica scarsa) e anomalia del glider, con il bonus del punteggio quando il giocatore la nota
+- [x] Heatmap viva: `MindHeatmap` in `scripts/sim/mind_heatmap.gd`. Dropout (celle nascoste, che non contano per le vicine), clipping (al massimo il 3% delle celle cambia per tick), schemi stabili (blocco, alveare, barca) a ogni calo di 0,25 della loss, blinker fissi con deduplica sotto 0,6, e l'anomalia: un glider che nasce nella zona senza dati (il quinto destro) tra il 30% e il 70% della run e la attraversa per circa 6 secondi. `mark` mentre c'è vale +100; la risposta è la stessa sia che ci fosse qualcosa sia che no, e cosa c'era si dice solo a fine run
+- [ ] Heatmap: zone per dominio (servono prima i dati misti nel setup)
+- [x] Quando fermarsi: la memorizzazione ora si vede (0,3 di val in più per epoca oltre la quarta) e il punteggio confronta con la val migliore possibile nella run pianificata, cioè fermandosi al momento giusto. Seconda parte della guida: dopo la prima run, `again` riparte su un dataset piccolo (50m token, circa sei epoche), la guida fa fare `eval full` dalla quarta epoca e dice di fermarsi quando la val risale. Chi si ferma lì fa circa 800–860; chi va avanti fino alla fine circa 400
 - [x] Specifica della simulazione di training: curve, learning rate, overfitting, rumore, punteggio (bozza in [Specifica del prototipo](#specifica-del-prototipo-simulazione-di-training))
 - [x] Regole della heatmap e loro legame con gli iperparametri (bozza nella stessa sezione)
 - [ ] Tarare le costanti della simulazione nei playtest
@@ -716,7 +754,9 @@ Spunti di design dal catalogo di simgrammar: vedi "Lezioni dai simulation game".
 - [x] Sparkline e progress bar su `AsciiGrid`
 - [x] Heatmap e gauge su `AsciiGrid`
 - [x] Grafico a più righe su `AsciiGrid` (`chart()`): barre in ottavi su h righe, colonne evidenziate. Nella console di training la loss di train è un grafico alto 3 righe degli ultimi 300 passi, barre grigie e salti in chiaro, con "↑ jump" sotto il valore per qualche secondo: in una riga sola un picco non si vedeva
-- [ ] Definire il criterio di successo del prototipo (quante persone, cosa osservare)
+- [x] Definire il criterio di successo del prototipo (quante persone, cosa osservare): vedi "Criterio di successo e playtest"
+- [x] Registro dei playtest: a ogni fine run `TrainingScreen` salva in `user://playtests/run_<ora>.json` i comandi (con secondi, passo, velocità, pausa, guida sì/no), gli eventi della run, il punteggio, la val migliore possibile, il learning rate ottimale nascosto, glider mostrati e segnati, e i tratti di noia (più di 30 s senza comandi, a run in corso e non in pausa). Su macOS la cartella è `~/Library/Application Support/Godot/app_userdata/whope/playtests`
+- [ ] Fare il playtest con 6 persone e decidere secondo il criterio
 - [ ] Elenco delle variabili visibili e nascoste, con le relazioni tra loro
 - [ ] Lista delle anomalie scritte e delle soglie che le attivano
 - [ ] Lista dei bug reali usabili come falsi positivi

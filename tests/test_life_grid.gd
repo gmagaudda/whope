@@ -48,6 +48,20 @@ func _initialize() -> void:
 	g.step()
 	failures += _check(g.population() == 25, "birth rate wakes dead cells")
 
+	g = LifeGrid.new(10, 10)
+	g.birth_rate = 1.0
+	g.max_change = 0.1
+	g.step()
+	failures += _check(g.population() == 10, "clipping caps changes per tick")
+	g = LifeGrid.new(6, 6)
+	g.stamp(["##", "##"], 1, 1)
+	g.hidden_rate = 1.0
+	g.step()
+	failures += _check(g.population() == 0 and g.visible().count(1) == 0, "hidden cells don't count as neighbours")
+	g = LifeGrid.new(4, 4)
+	g.stamp(["#.", ".#"], 3, 3)
+	failures += _check(g.population() == 1, "stamps clip at the edge")
+
 	print("test_life_grid: %s" % ("OK" if failures == 0 else "%d FAILED" % failures))
 	quit(1 if failures else 0)
 

@@ -4,6 +4,7 @@ extends SceneTree
 
 func _initialize() -> void:
 	var t := TrainingScreen.new()
+	t.save_playtests = false
 	t.size = Vector2(1280, 720)
 	root.add_child(t)
 	await process_frame
@@ -63,7 +64,16 @@ func _initialize() -> void:
 	await process_frame
 	quitter.run_command("start")
 	quitter.advance(5.0)
+	quitter.run_command("pause")
+	quitter.advance(40.0)
+	quitter.run_command("resume")
+	quitter.advance(35.0)
 	quitter.run_command("stop")
+	var record = JSON.parse_string(FileAccess.get_file_as_string(quitter.last_playtest_path))
+	failures += _check(record is Dictionary and record.commands.size() == 3 and record.stopped_at > 0,
+			"the run is saved for the playtest (%s)" % quitter.last_playtest_path)
+	failures += _check(quitter.idle_stretches() == 1, "a paused stretch isn't boredom, an idle one is (%d)" % quitter.idle_stretches())
+	DirAccess.remove_absolute(quitter.last_playtest_path)
 	failures += _check(quitter.score().base == 0, "stopping early scores nothing (%d)" % quitter.score().base)
 	failures += _check(TrainingScreen._fmt(2.5e9) == "2.5b" and TrainingScreen._fmt(0.1) == "0.1", "numbers read short")
 	failures += _check(TrainingScreen._sci(0.00284) == "2.8e-3", "small numbers in e-notation")
@@ -75,6 +85,7 @@ func _initialize() -> void:
 		seed(run + 1)
 		TrainingScreen.guide_done = false
 		var g := TrainingScreen.new()
+		g.save_playtests = false
 		g.size = Vector2(1280, 720)
 		root.add_child(g)
 		await process_frame
@@ -85,7 +96,7 @@ func _initialize() -> void:
 				break
 			stages[g.guide.stage if g.guide else "-"] = true
 			var broken := g.sim != null and g.sim.broken
-			var cmd := g.guide.suggestion(broken) if g.guide else ""
+			var cmd := g.guide.suggestion(broken, g._time) if g.guide else ""
 			# Read first, then type: like a person, and only once per line.
 			if cmd != "" and g.guide.current_text(broken) + cmd != last_typed:
 				last_typed = g.guide.current_text(broken) + cmd
@@ -103,6 +114,49 @@ func _initialize() -> void:
 	for sc: int in scores:
 		total += sc
 	failures += _check(total / scores.size() >= 800 and scores.min() >= 650, "following the guide scores well: %s" % [scores])
+	# Both lessons in a row: find the lr, then a small dataset where the skill is stopping.
+	for run in 3:
+		seed(100 + run)
+		TrainingScreen.guide_done = false
+		var g := TrainingScreen.new()
+		g.save_playtests = false
+		g.size = Vector2(1280, 720)
+		root.add_child(g)
+		await process_frame
+		var stages := {}
+		var last_typed := ""
+		var part_two := false
+		for i in 12000:
+			if g.guide == null or g.guide.stage == "done":
+				break
+			stages[g.guide.stage] = true
+			if g.guide.stage == "end" and g.phase == TrainingScreen.Phase.ENDED and not part_two:
+				part_two = true
+				g.run_command("again")
+				continue
+			var broken := g.sim != null and g.sim.broken
+			var cmd := g.guide.suggestion(broken, g._time)
+			if cmd != "" and g.guide.current_text(broken) + cmd != last_typed:
+				last_typed = g.guide.current_text(broken) + cmd
+				g.run_command(cmd)
+			g.advance(0.25)
+		stages[g.guide.stage] = true
+		for st in ["small", "watch", "check", "stop_now", "done"]:
+			failures += _check(stages.has(st), "run %d: part two reaches '%s' (%s)" % [run, st, stages.keys()])
+		failures += _check(g.sim.step < g.planned_steps and g.sim.epochs() > TrainingSim.MEMORISE_AFTER,
+				"run %d: stopped after memorising began, before the end (step %d)" % [run, g.sim.step])
+		var stopped_score: int = g.score().total
+		# The same run, same lr, left to the end: what not stopping would have scored.
+		var start: Dictionary = g.sim.events[0].data
+		var stayer := TrainingSim.new(start.config, start.seed)
+		stayer.step_forward(g.planned_steps)
+		var stayed_score: int = stayer.score(g.heat.noticed, g._target_tokens).total
+		print("  part two: stopped at step %d for %d; running on would score %d" % [g.sim.step, stopped_score, stayed_score])
+		failures += _check(stopped_score >= stayed_score + 100, "run %d: stopping on the guide's word pays (%d vs %d)" % [run, stopped_score, stayed_score])
+		g.run_command("help")
+		failures += _check(g.guide == null, "run %d: a command closes the guide" % run)
+		g.queue_free()
+
 	var later := TrainingScreen.new()
 	failures += _check(later.guide == null, "it doesn't come back on its own")
 	later.free()

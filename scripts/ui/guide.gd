@@ -18,7 +18,14 @@ const MAX_SUGGESTED_RATIO := 2.9
 
 ## Where each stage's arrow points: a panel row, -2 the prompt, -1 nothing.
 const FOCUS := {"start": -2, "loss": 4, "val": 7, "probe": 5, "change": 10, "settled": 10,
-		"end": -1}
+		"end": -1, "small": 1, "watch": 1, "check": 7, "stop_now": 7, "done": -1}
+## Part two: the dataset the second run gets, small enough to be read about six times.
+const SMALL_DATA := 5e7
+## A full eval this far above the lowest one since memorising began means val has turned.
+const TURN_MARGIN := 0.04
+## Seconds between the full evals the guide asks for.
+const CHECK_EVERY := 3.0
+const ANOMALY := "Look at the heatmap: something is crossing it in a straight line. Nothing you set explains it. Type mark while it's still there."
 
 var stage := "start"
 var active := true
@@ -33,6 +40,13 @@ var _probe_step := 0
 var _probe_event := 0
 var _probe_lr := 0.0
 var _first_probe := true
+## The anomaly lesson: shown once, while a glider is on screen, until marked.
+var _anomaly_now := false
+var _anomaly_since := 0.0
+var _taught_mark := false
+## Full evals [step, loss] since the data started repeating, for "has val turned?".
+var _checks: Array = []
+var _check_from := 0
 
 
 func _init() -> void:
@@ -40,6 +54,8 @@ func _init() -> void:
 
 
 func current_text(broken: bool) -> String:
+	if _anomaly_now and not broken:
+		return ANOMALY
 	if broken:
 		return "It blew up: the loss is NaN and the run is dead. Type rollback 0 to go back to the start. Then type lr %s" \
 				% fmt_lr(_target if _target > 0.0 else 0.001)
@@ -47,19 +63,30 @@ func current_text(broken: bool) -> String:
 
 
 ## The exact command the current line asks for, or "" when it asks to watch or read.
-func suggestion(broken: bool) -> String:
+func suggestion(broken: bool, now := INF) -> String:
 	if broken:
 		return "rollback 0"
+	if _anomaly_now:
+		return "mark"
 	match stage:
-		"start":
+		"start", "small":
 			return "start"
 		"change":
 			return "lr " + fmt_lr(_target)
+		"check":
+			return "eval full" if age(now) >= CHECK_EVERY else ""
+		"stop_now":
+			return "stop"
 	return ""
 
 
+## True when the next run should be the small-data lesson ('again' after part one).
+func wants_small_data() -> bool:
+	return stage == "end"
+
+
 func focus() -> int:
-	return FOCUS[stage]
+	return -1 if _anomaly_now else FOCUS[stage]
 
 
 func age(now: float) -> float:
@@ -68,7 +95,8 @@ func age(now: float) -> float:
 
 ## Characters of the current line typed out so far.
 func shown(now: float, broken: bool) -> int:
-	return AsciiGrid.typed_chars(current_text(broken), age(now))
+	var since := _anomaly_since if _anomaly_now and not broken else _since
+	return AsciiGrid.typed_chars(current_text(broken), now - since)
 
 
 func on_command() -> void:
@@ -82,6 +110,13 @@ static func fmt_lr(x: float) -> String:
 
 ## Moves on as far as the run allows. Call after every step of the run and every command.
 func update(screen: TrainingScreen, now: float) -> void:
+	if screen.heat.noticed > 0 or (_anomaly_now and not screen.heat.anomaly_visible(now)):
+		_taught_mark = _taught_mark or _anomaly_now or screen.heat.noticed > 0
+		_anomaly_now = false
+	if not _taught_mark and not _anomaly_now and screen.phase == TrainingScreen.Phase.RUNNING \
+			and screen.heat.anomaly_visible(now):
+		_anomaly_now = true
+		_anomaly_since = now
 	for i in 8:  # a few stages can pass in one call; never loop forever
 		if not active or not _advance(screen, now):
 			return
@@ -147,10 +182,54 @@ func _advance(screen: TrainingScreen, now: float) -> bool:
 			if not running:
 				return _to_end(screen, now)
 		"end":
+			if screen.phase == TrainingScreen.Phase.SETUP:
+				if is_equal_approx(screen.setup_value("dataset_tokens"), SMALL_DATA):
+					_go("small", "Run two: a small dataset, 50m tokens. The model will read it about six times; epoch, on the top line, counts how many. Type start.", now)
+				else:
+					active = false
+				return true
+			if _commands > 0:
+				active = false
+				return true
+		"small":
+			if running:
+				_go("watch", "Same lr as before. Watch epoch: past 4, the model has seen everything many times and starts learning it by heart instead of learning the language.", now)
+				return true
+		"watch":
+			if not running:
+				return _to_done(screen, now)
+			if sim.epochs() >= TrainingSim.MEMORISE_AFTER:
+				_checks.clear()
+				_check_from = sim.step
+				_go("check", "Epoch 4. From here val can turn back up. Quick evals are too noisy to tell; a full eval is precise. Type eval full every few seconds.", now)
+				return true
+		"check":
+			if not running:
+				return _to_done(screen, now)
+			var since := screen.full_evals().filter(func(c: Array) -> bool: return c[0] >= _check_from)
+			if since.size() > _checks.size():
+				_checks = since
+				var latest: float = _checks[-1][1]
+				var lowest: float = _checks.map(func(c: Array) -> float: return c[1]).min()
+				if latest > lowest + TURN_MARGIN:
+					_go("stop_now", "Val went back up: %.3f, from a low of %.3f, while train keeps falling. That's memorising: every step from now makes it worse. Type stop." % [latest, lowest], now)
+				else:
+					_say("Val %.3f, lowest %.3f: not turning yet. Type eval full again in a few seconds." % [latest, lowest], now)
+				return true
+		"stop_now":
+			if not running:
+				return _to_done(screen, now)
+		"done":
 			if _commands > 0:
 				active = false
 				return true
 	return false
+
+
+func _to_done(screen: TrainingScreen, now: float) -> bool:
+	var s := screen.score()
+	_go("done", "Score %d. Stopping when val turned kept it near its best and wasted little compute. That's the job: the right lr, the right moment to stop, and an eye on the heatmap. Type help for everything else." % s.total, now)
+	return true
 
 
 ## Watches the current learning rate for PROBE_STEPS before judging it.
@@ -166,5 +245,5 @@ func _start_probe(sim: TrainingSim, now: float) -> void:
 
 
 func _to_end(screen: TrainingScreen, now: float) -> bool:
-	_go("end", "Score: how close val got to the forecast, what a perfect lr would reach, minus wasted compute. Next run, start from lr %s: type again. help lists the rest." % fmt_lr(screen.sim.config.lr), now)
+	_go("end", "Score %d: how close val got to the best possible, minus wasted compute. Next, a second skill: knowing when to stop. Type again for a run on a small dataset." % screen.score().total, now)
 	return true

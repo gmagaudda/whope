@@ -16,6 +16,8 @@ const BETA := 0.28
 const REPEAT_R := 15.0
 ## Past this many epochs the model starts memorising instead of learning.
 const MEMORISE_AFTER := 4.0
+## Validation loss added per epoch of memorising (before duplicates and regularisation).
+const MEMORISE_RATE := 0.3
 ## Spike chance per step is SPIKE_K × (r − 1)², landing SPIKE_LEAD steps after the gradient
 ## norm starts rising: the early warning a watchful player can catch.
 const SPIKE_K := 0.004
@@ -210,13 +212,24 @@ func end_run() -> void:
 	_log("run_ended", {"val_loss": val_loss})
 
 
-## Base: how close the final validation loss came to the scaling-law forecast (1000 = on it,
+## The lowest validation loss a run planned for target_tokens could reach: perfect learning
+## rate, stopped at the best moment. Without repeats that is the end; once the data runs out
+## and memorising starts, it is the moment val turns back up.
+func best_possible_loss(target_tokens: float) -> float:
+	const SAMPLES := 200
+	var best := INF
+	for i in range(1, SAMPLES + 1):
+		var t := target_tokens * i / SAMPLES
+		best = minf(best, ideal_loss(config.params, _data_tokens(t)) + _memorisation_gap(t / unique_tokens()))
+	return best
+
+
+## Base: how close the final validation loss came to the best possible (1000 = on it,
 ## 0 = 20% worse). Penalty: share of compute wasted. Bonus: anomalies the player noticed.
-## target_tokens: the forecast is taken there (the planned end of the run), so stopping early
-## doesn't score well unless going on would only have memorised. Default: tokens seen so far.
+## target_tokens: the planned length of the run, so stopping early scores badly unless going
+## on would only have memorised. Default: the scaling-law forecast at the tokens seen so far.
 func score(anomalies_noticed := 0, target_tokens := -1.0) -> Dictionary:
-	var pred := predicted_loss() if target_tokens < 0.0 \
-			else ideal_loss(config.params, _data_tokens(target_tokens))
+	var pred := predicted_loss() if target_tokens < 0.0 else best_possible_loss(target_tokens)
 	var base := 0 if is_nan(val_loss) else roundi(1000.0 * clampf(1.0 - 5.0 * (val_loss - pred) / pred, 0.0, 1.0))
 	var penalty := roundi(500.0 * wasted / maxf(compute, 1.0))
 	var bonus := 100 * anomalies_noticed
@@ -255,12 +268,14 @@ func _data_tokens(t: float) -> float:
 
 
 ## Past MEMORISE_AFTER epochs, train loss keeps falling while validation climbs. Duplicates
-## make it worse; dropout and weight decay hold it back.
-func _memorisation_gap() -> float:
-	var e := epochs()
+## make it worse; dropout and weight decay hold it back. Strong enough that a full eval sees
+## val turn around within a few hundred steps (a quick eval's noise still hides it).
+func _memorisation_gap(e := -1.0) -> float:
+	if e < 0.0:
+		e = epochs()
 	if e <= MEMORISE_AFTER:
 		return 0.0
-	return 0.05 * (e - MEMORISE_AFTER) * (1.0 + 2.0 * (1.0 - config.dedup)) \
+	return MEMORISE_RATE * (e - MEMORISE_AFTER) * (1.0 + 2.0 * (1.0 - config.dedup)) \
 			/ (1.0 + 4.0 * config.dropout + 5.0 * config.weight_decay)
 
 
@@ -273,6 +288,12 @@ func _snapshot() -> Dictionary:
 			"diverging": diverging, "broken": broken, "train_loss": train_loss,
 			"val_loss": val_loss, "grad_norm": grad_norm, "best_val": best_val,
 			"compute": compute, "wasted": wasted, "_pending_spikes": _pending_spikes.duplicate()}
+
+
+## For things other parts of the game see happen during the run (an anomaly on the heatmap).
+## Not actions: replay() skips them.
+func log_event(type: String, data: Dictionary, cause := "") -> void:
+	_log(type, data, cause)
 
 
 func _log(type: String, data: Dictionary, cause := "") -> void:

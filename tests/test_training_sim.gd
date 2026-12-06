@@ -104,7 +104,25 @@ func _initialize() -> void:
 	failures += _check(good.score(2).total == good_score + 200, "noticed anomalies add a bonus")
 	var early := _run({"lr": best_lr}, 300)
 	failures += _check(early.score(0, good.tokens_seen).base < 300, "against the planned end, stopping early scores low")
-	failures += _check(good.score(0, good.tokens_seen).base == good.score().base, "at the planned end both forecasts agree")
+	failures += _check(absf(good.score(0, good.tokens_seen).base - good.score().base) <= 1, "without repeats the best moment is the end")
+
+	# Small data: the best moment to stop is when val turns up, and stopping there wins.
+	var plan := 8000.0 * 32 * 1024
+	var stopper := TrainingSim.new({"lr": best_lr, "dataset_tokens": 5e7}, 2)
+	var stayer := TrainingSim.new({"lr": best_lr, "dataset_tokens": 5e7}, 2)
+	var turned_at := -1
+	var lowest := INF
+	while stopper.step < 8000:
+		stopper.step_forward(50)
+		if stopper.val_loss < lowest:
+			lowest = stopper.val_loss
+		elif turned_at < 0 and stopper.val_loss > lowest + 0.03:
+			turned_at = stopper.step
+			break
+	stayer.step_forward(8000)
+	failures += _check(turned_at > 0, "on small data val turns back up (step %d)" % turned_at)
+	failures += _check(stopper.score(0, plan).total > stayer.score(0, plan).total + 100,
+			"stopping when val turns beats running on (%d vs %d)" % [stopper.score(0, plan).total, stayer.score(0, plan).total])
 
 	print("test_training_sim: %s" % ("OK" if failures == 0 else "%d FAILED" % failures))
 	quit(1 if failures else 0)

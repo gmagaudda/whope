@@ -48,6 +48,7 @@ const HELP := [
 	"setup: params <n>  data <n>  dedup <0-1>  steps <n>  then 'start'",
 	"any time: lr <x>  wd <x>  dropout <x>  warmup <n>  clip on|off  batch <n>",
 	"running: eval [full]  save  ckpt  rollback <step>  pause  speed <1-8>  stop",
+	"mark: something odd on the heatmap? mark it while it's there.",
 	"numbers take k/m/b: params 350m, data 4b. 'tutorial' replays the guide, 'skip' hides it.",
 	"'exit' leaves.",
 ]
@@ -65,7 +66,8 @@ var sim: TrainingSim
 var planned_steps := 8000
 var speed := 1
 var paused := false
-var life := LifeGrid.new(HEAT_W, HEAT_H, 1)
+## Before the first start it just idles, so the panel isn't empty.
+var heat := MindHeatmap.new(HEAT_W, HEAT_H, 1, 1 << 30)
 
 var _setup := TrainingSim.DEFAULTS.duplicate()
 var _log: Array[Dictionary] = []
@@ -77,6 +79,7 @@ var _window_spiked := false
 var _jump_until := -1.0
 var _jump_size := 0.0
 var _eval_hist := PackedFloat32Array()
+var _full_evals: Array = []
 var _last_eval := NAN
 var _sample := ""
 var _activity := ""
@@ -89,6 +92,12 @@ var _time := 0.0
 var _step_debt := 0.0
 var _heat_timer := 0.0
 var _events_seen := 0
+## Playtest record of the current run (CONTEXT.md, "Criterio di successo e playtest"):
+## every command with when it was typed, saved with the run's events when it ends.
+var save_playtests := true
+var last_playtest_path := ""
+var _cmd_log: Array = []
+var _run_started_at := 0.0
 ## Tokens the run is planned to read; the score's forecast is taken there.
 var _target_tokens := 0.0
 
@@ -98,7 +107,6 @@ func _ready() -> void:
 	focus_mode = Control.FOCUS_ALL
 	grab_focus()
 	_setup.lr = starting_lr(_setup.params)
-	life.randomize_cells(0.15)
 	_new_creature(1)
 	say("new run. set it up, then type 'start'. 'help' lists commands.", UiColors.BRIGHT)
 	grid_resized.connect(_render)
@@ -166,16 +174,8 @@ func _one_step() -> void:
 		_finish()
 
 
-## The heatmap's knobs (CONTEXT.md, "Regole della heatmap"): learning rate → random births,
-## weight decay → random deaths; divergence floods it, a dead run empties it.
 func _heat_step() -> void:
-	if sim.broken:
-		life.cells.fill(0)
-		return
-	var r := sim.lr_ratio()
-	life.birth_rate = 0.25 if sim.diverging else 0.005 * r * r
-	life.death_rate = 0.003 * sim.config.weight_decay / 0.1
-	life.step()
+	heat.tick(sim, _time)
 
 
 func _report_new_events() -> void:
@@ -196,6 +196,8 @@ func _report_new_events() -> void:
 func _eval(full: bool) -> void:
 	_last_eval = sim.evaluate(full)
 	_eval_hist.append(_last_eval)
+	if full:
+		_full_evals.append([sim.step, _last_eval])
 	_sample = _pick_sample(_last_eval)
 	_flash("evaluating", 0.8 if full else 0.4)
 	if full:
@@ -223,9 +225,70 @@ func _finish() -> void:
 	phase = Phase.ENDED
 	sim.end_run()
 	var s := score()
+	if save_playtests:
+		_save_playtest(s)
 	say("run over at step %d." % sim.step, UiColors.BRIGHT)
 	say("score %d = %d base - %d wasted compute + %d anomalies" % [s.total, s.base, s.penalty, s.bonus], UiColors.BRIGHT)
-	say("forecast %.3f, true val %.3f. 'again' for a new run." % [sim.predicted_loss(), sim.val_loss])
+	say("best possible %.3f, your val %.3f (true value, no eval noise)." % [_forecast(), sim.val_loss])
+	# Only now, after the run, does the game say what was there to see (post-mortem).
+	say("anomalies on the heatmap: %d, marked: %d. 'again' for a new run." % [heat.shown, heat.noticed])
+
+
+## Writes the run to user://playtests/: what the player did and when, what happened, and the
+## hidden truths the player never saw (the optimum), so a session can be read back later.
+func _save_playtest(s: Dictionary) -> void:
+	var record := {
+		"guided": guide != null,
+		"planned_steps": planned_steps,
+		"stopped_at": sim.step,
+		"seconds": snappedf(_time - _run_started_at, 0.01),
+		"score": s,
+		"best_possible": _forecast(),
+		"val_loss": sim.val_loss,
+		"optimal_lr": TrainingSim.optimal_lr(sim.config.params),
+		"anomalies": {"shown": heat.shown, "marked": heat.noticed},
+		"idle_stretches": idle_stretches(),
+		"commands": _cmd_log,
+		"events": sim.events,
+	}
+	DirAccess.make_dir_recursive_absolute("user://playtests")
+	last_playtest_path = "user://playtests/run_%d_%03d.json" % [Time.get_unix_time_from_system(), Time.get_ticks_msec() % 1000]
+	var f := FileAccess.open(last_playtest_path, FileAccess.WRITE)
+	if f == null:
+		say("could not save the playtest record: %s" % error_string(FileAccess.get_open_error()), UiColors.DIM)
+		return
+	f.store_string(JSON.stringify(_finite(record), "  "))
+
+
+## Gaps of more than 30 s between commands while the run was going and not paused: the
+## "boredom" signal of the playtest.
+func idle_stretches() -> int:
+	var count := 0
+	var last_t := 0.0
+	var was_paused := false
+	var times: Array = _cmd_log.map(func(c: Dictionary) -> Array: return [c.t, c.line])
+	times.append([_time - _run_started_at, "(end)"])
+	for entry: Array in times:
+		if not was_paused and entry[0] - last_t > 30.0:
+			count += 1
+		last_t = entry[0]
+		if entry[1] in ["pause", "resume"]:
+			was_paused = entry[1] == "pause"
+	return count
+
+
+## JSON has no NaN or infinity: a diverged run's losses become strings.
+static func _finite(v: Variant) -> Variant:
+	if v is float and not is_finite(v):
+		return str(v)
+	if v is Dictionary:
+		var d := {}
+		for k in v:
+			d[k] = _finite(v[k])
+		return d
+	if v is Array:
+		return v.map(func(x: Variant) -> Variant: return _finite(x))
+	return v
 
 
 func _new_creature(size: int) -> void:
@@ -234,6 +297,9 @@ func _new_creature(size: int) -> void:
 
 func run_command(line: String) -> void:
 	say("> " + line, UiColors.DIM)
+	if phase == Phase.RUNNING:
+		_cmd_log.append({"t": snappedf(_time - _run_started_at, 0.01), "step": sim.step,
+				"speed": speed, "paused": paused, "line": line, "guided": guide != null})
 	if not line.strip_edges().is_empty() and (_history.is_empty() or _history[-1] != line):
 		_history.append(line)
 	_history_pos = _history.size()
@@ -265,7 +331,11 @@ func _command(cmd: String, arg: String) -> void:
 			if phase == Phase.ENDED:
 				phase = Phase.SETUP
 				_setup = sim.config.duplicate()  # with the lr the run ended on: the one that worked
-				say("new run with the same setup. change it, then 'start'.", UiColors.BRIGHT)
+				if guide and guide.wants_small_data():
+					_setup.dataset_tokens = Guide.SMALL_DATA
+					say("new run, same lr, small dataset: 50m tokens.", UiColors.BRIGHT)
+				else:
+					say("new run with the same setup. change it, then 'start'.", UiColors.BRIGHT)
 		"eval":
 			if _require_running():
 				_eval(arg == "full")
@@ -301,6 +371,12 @@ func _command(cmd: String, arg: String) -> void:
 		"stop":
 			if _require_running():
 				_finish()
+		"mark":
+			if _require_running():
+				# Same answer either way: whether it was real is only told after the run.
+				var hit := heat.mark(_time)
+				sim.log_event("marked", {"hit": hit})
+				say("marked at step %d." % sim.step)
 		"tutorial":
 			guide = Guide.new()  # if a run is already going, the next update skips "type start"
 		"skip":
@@ -318,7 +394,16 @@ static func starting_lr(params: float) -> float:
 
 
 func score() -> Dictionary:
-	return sim.score(0, _target_tokens)
+	return sim.score(heat.noticed, _target_tokens)
+
+
+## Full evals so far this run, as [step, loss].
+func full_evals() -> Array:
+	return _full_evals
+
+
+func setup_value(key: String) -> Variant:
+	return _setup[key]
 
 
 func eval_count() -> int:
@@ -338,22 +423,25 @@ func _start() -> void:
 	if phase != Phase.SETUP:
 		say("a run is already going", UiColors.DIM)
 		return
+	_cmd_log.clear()
+	_run_started_at = _time
 	sim = TrainingSim.new(_setup, randi())
+	heat = MindHeatmap.new(HEAT_W, HEAT_H, sim.events[0].data.seed, planned_steps)
 	_target_tokens = float(planned_steps * _setup.batch * _setup.context)
 	phase = Phase.RUNNING
 	paused = false
 	_train_hist.clear()
 	_train_marks.clear()
 	_eval_hist.clear()
+	_full_evals.clear()
 	_last_eval = NAN
 	_sample = ""
 	_events_seen = sim.events.size()
 	_step_debt = 0.0
-	life.randomize_cells(0.15)
 	# Bigger models get bigger creatures (CONTEXT.md, "Creature").
 	_new_creature(clampi(int(log(_setup.params / 1e7) / log(10.0) * 1.5), 0, 4))
 	sim.save_checkpoint()
-	say("training. forecast at step %d: %.3f" % [planned_steps, _forecast()], UiColors.BRIGHT)
+	say("training. best possible val for this run: %.3f" % _forecast(), UiColors.BRIGHT)
 
 
 func _set_live(cmd: String, arg: String) -> void:
@@ -402,10 +490,10 @@ func _set_fixed(cmd: String, arg: String) -> void:
 
 
 ## The scaling-law forecast for the whole planned run, with a perfect learning rate.
+## The best val this run could reach: perfect lr, stopped at the best moment.
 func _forecast() -> float:
 	var probe := TrainingSim.new(_setup if phase == Phase.SETUP else sim.config)
-	probe.tokens_seen = float(planned_steps * probe.config.batch * probe.config.context)
-	return probe.predicted_loss()
+	return probe.best_possible_loss(float(planned_steps * probe.config.batch * probe.config.context))
 
 
 func _require_running() -> bool:
@@ -501,7 +589,7 @@ func _render() -> void:
 		put(x, 6, "↑ jump +%.2f" % _jump_size, UiColors.BRIGHT if int(_time * 4.0) % 2 == 0 else UiColors.FG)
 	put(x, 7, "val    %s" % _loss_text(_last_eval), UiColors.BRIGHT)
 	sparkline(x + 16, 7, CHART_W, _eval_hist)
-	put(x, 8, "forecast %.3f at the end   ppl %s" % [_forecast(), "—" if is_nan(_last_eval) else "%.0f" % exp(_last_eval)], UiColors.DIM)
+	put(x, 8, "best possible %.3f   ppl %s" % [_forecast(), "—" if is_nan(_last_eval) else "%.0f" % exp(_last_eval)], UiColors.DIM)
 	put(x, 9, "grad", UiColors.DIM)
 	var norm := sim.grad_norm if running else 1.0
 	gauge(x + 7, 9, 30, (norm if is_finite(norm) else GRAD_FULL) / GRAD_FULL, GRAD_ALARM)
@@ -530,8 +618,8 @@ func _render() -> void:
 
 	var hx := LEFT_W
 	box(hx, 0, cols - hx, rows, "single", "heatmap · mind", UiColors.DIM)
-	bitmap(hx + 2, 1, HEAT_W, HEAT_H, life.cells)
-	put(hx + 2, rows - 2, "alive %d" % life.population(), UiColors.DIM)
+	bitmap(hx + 2, 1, HEAT_W, HEAT_H, heat.life.visible())
+	put(hx + 2, rows - 2, "alive %d" % heat.life.population(), UiColors.DIM)
 	_render_guide(hx)
 
 
