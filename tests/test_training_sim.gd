@@ -102,6 +102,9 @@ func _initialize() -> void:
 	var hot_score: int = hot.score().total
 	failures += _check(good_score > hot_score, "a careful run outscores a hot one (%d vs %d)" % [good_score, hot_score])
 	failures += _check(good.score(2).total == good_score + 200, "noticed anomalies add a bonus")
+	var early := _run({"lr": best_lr}, 300)
+	failures += _check(early.score(0, good.tokens_seen).base < 300, "against the planned end, stopping early scores low")
+	failures += _check(good.score(0, good.tokens_seen).base == good.score().base, "at the planned end both forecasts agree")
 
 	print("test_training_sim: %s" % ("OK" if failures == 0 else "%d FAILED" % failures))
 	quit(1 if failures else 0)

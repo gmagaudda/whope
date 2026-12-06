@@ -16,8 +16,8 @@ var _timer := 0.0
 func _ready() -> void:
 	super()
 	life.randomize_cells(0.3)
-	# Learning-rate knob at r = 1: 0.001 × r².
-	life.birth_rate = 0.001
+	# Learning-rate knob at r = 1: 0.005 × r².
+	life.birth_rate = 0.005
 	grid_resized.connect(_render)
 	_render()
 

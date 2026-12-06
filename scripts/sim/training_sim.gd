@@ -18,7 +18,7 @@ const REPEAT_R := 15.0
 const MEMORISE_AFTER := 4.0
 ## Spike chance per step is SPIKE_K × (r − 1)², landing SPIKE_LEAD steps after the gradient
 ## norm starts rising: the early warning a watchful player can catch.
-const SPIKE_K := 0.02
+const SPIKE_K := 0.004
 const SPIKE_LEAD := 4
 ## Above this learning-rate ratio the loss explodes.
 const DIVERGE_R := 3.0
@@ -212,8 +212,11 @@ func end_run() -> void:
 
 ## Base: how close the final validation loss came to the scaling-law forecast (1000 = on it,
 ## 0 = 20% worse). Penalty: share of compute wasted. Bonus: anomalies the player noticed.
-func score(anomalies_noticed := 0) -> Dictionary:
-	var pred := predicted_loss()
+## target_tokens: the forecast is taken there (the planned end of the run), so stopping early
+## doesn't score well unless going on would only have memorised. Default: tokens seen so far.
+func score(anomalies_noticed := 0, target_tokens := -1.0) -> Dictionary:
+	var pred := predicted_loss() if target_tokens < 0.0 \
+			else ideal_loss(config.params, _data_tokens(target_tokens))
 	var base := 0 if is_nan(val_loss) else roundi(1000.0 * clampf(1.0 - 5.0 * (val_loss - pred) / pred, 0.0, 1.0))
 	var penalty := roundi(500.0 * wasted / maxf(compute, 1.0))
 	var bonus := 100 * anomalies_noticed

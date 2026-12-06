@@ -627,7 +627,7 @@ Il learning rate ottimale cala con la dimensione del modello:
 ```
 
 - **Efficienza**: t_eff = t_dati × f(r), con f(r) = exp(−(ln r)² / 2). Con r troppo basso il modello impara lentamente; con r troppo alto spreca passi.
-- **Picchi**: a ogni passo, con r > 1, c'è una probabilità di picco `p = k × (r − 1)² × rampa_warmup × (1 − effetto_clipping)`. Un picco alza la loss di un salto proporzionale a r, che rientra in qualche decina di passi.
+- **Picchi**: a ogni passo, con r > 1, c'è una probabilità di picco `p = k × (r − 1)² × rampa_warmup × (1 − effetto_clipping)`. Un picco alza la loss di un salto proporzionale a r, che rientra in qualche decina di passi. k = 0,004: a 1,8× l'ottimo, circa un picco ogni 10 secondi a velocità 1 (40 passi al secondo).
 - **Divergenza**: sopra r ≈ 3 la loss esplode verso NaN e la run va fermata, con rollback o abbassando il learning rate.
 - **Segnale anticipato**: la norma del gradiente sale qualche tick *prima* di picchi e divergenze. È un avviso leggibile per chi guarda la finestra giusta, coerente con l'attenzione come risorsa.
 
@@ -660,9 +660,9 @@ Il campione mostrato a ogni valutazione si sceglie in base alla **loss di valida
 
 | Manopola | Regola |
 |---|---|
-| Learning rate (r) | Nascite casuali per tick: 0,001 × r². Sopra r ≈ 2 la griglia diventa caotica; in divergenza si riempie oltre il 60% e poi si svuota di colpo |
+| Learning rate (r) | Nascite casuali per tick: 0,005 × r² (a r = 1 resta viva circa il 5–10% della griglia, a r = 2 circa il 25%). Sopra r ≈ 2 la griglia diventa caotica; in divergenza si riempie oltre il 60% e poi si svuota di colpo |
 | Warmup | Le nascite casuali partono da zero e salgono fino al valore pieno alla fine del warmup |
-| Weight decay (λ) | Ogni cella viva muore con probabilità 0,02 × (λ / 0,1) per tick |
+| Weight decay (λ) | Ogni cella viva muore con probabilità 0,003 × (λ / 0,1) per tick (lo 0,02 della prima bozza svuotava la griglia in pochi secondi) |
 | Dropout (p) | A ogni tick una frazione p di celle viene nascosta: conta come morta per le vicine e si vede attenuata, come nel dropout vero |
 | Gradient clipping | Al massimo una certa percentuale di celle può cambiare per tick; i cambiamenti in eccesso slittano al tick dopo |
 | Mix dei dati | La griglia è divisa in zone per dominio, larghe quanto la quota del mix |
@@ -683,7 +683,8 @@ Tipi minimi: `RunAvviata` (configurazione, seed), `ParametroCambiato`, `Checkpoi
 
 ### Punteggio del prototipo
 
-- **Base**: quanto la loss di validazione finale batte (o manca) la previsione da legge di scala, a parità di compute.
+- **Base**: quanto la loss di validazione finale si avvicina alla previsione da legge di scala **alla fine pianificata della run** (1000 = sulla previsione, 0 = peggio del 20%). Batterla è impossibile: la previsione è la run con il learning rate perfetto. Prendere la previsione ai passi fatti invece che a quelli pianificati premiava chi si fermava subito: una run ferma al passo 0 valeva 1000.
+- **Partenza sbagliata**: ogni run parte con un learning rate chiaramente fuori dall'ottimo (0,25–0,6× o 1,6–2,6×), e il rapporto con l'ottimo non si mostra mai. Trovarlo dalle curve, tra il "troppo lento" e i picchi, è il lavoro del giocatore. Prima il valore di partenza era già quello perfetto: bastava `start` per fare 1000.
 - **Penalità**: compute sprecato in run divergenti o in memorizzazione oltre il punto in cui la validazione ha smesso di scendere.
 - **Bonus**: anomalie notate, cioè cliccate o annotate mentre erano a schermo.
 
@@ -700,7 +701,9 @@ Le curve e il feed dei campioni sono i due monitor di un vero ciclo di training,
 Spunti di design dal catalogo di simgrammar: vedi "Lezioni dai simulation game".
 
 - [x] Motore della simulazione di training, senza grafica: `TrainingSim` in `scripts/sim/training_sim.gd` (legge di scala, learning rate, picchi con preavviso, divergenza, ripetizione dei dati, memorizzazione, eval rumorose, checkpoint e rollback, punteggio, replay dal registro)
-- [ ] Prototipo dell'addestramento in tempo reale: la scena che collega `TrainingSim` a terminale, curve, heatmap e punteggio
+- [x] Scena del prototipo: `TrainingScreen` in `scripts/ui/training_screen.gd`, `scenes/training.tscn` (dal terminale: `train`). Setup e comandi da prompt, curve di train e validazione (la validazione solo dalle eval), gauge della norma del gradiente, avanzamento, campioni per fascia di loss (segnaposto), log, checkpoint e rollback, velocità e pausa, creatura del modello, heatmap con learning rate e weight decay, punteggio
+- [x] Prima run guidata: `Guide` in `scripts/ui/guide.gd`. Spiega cosa c'è a schermo mentre succede (la loss, le eval e i campioni), poi insegna il metodo per trovare il learning rate, quello che si usa davvero a mano: **il learning rate migliore è il più alto che non fa saltare la loss**. Lo alza di un gradino (×1,5) alla volta, guarda 400 passi (10 s), e al primo salto torna indietro di un gradino. Ogni frase finisce col comando esatto da scrivere; una freccia indica la riga di cui parla. Chi segue la guida alla lettera fa 890–990 punti (test con 6 seed). Una volta per sessione; `tutorial` la riapre, `skip` la chiude, `again` riparte dal learning rate trovato. Nata dal primo test: senza, chi non conosce i termini non capisce niente, e una guida che spiega senza dire cosa fare non basta
+- [ ] Heatmap: manopole rimaste (dropout, clipping, zone per dominio, schemi stabili quando la loss scende, oscillatori da deduplica scarsa) e anomalia del glider, con il bonus del punteggio quando il giocatore la nota
 - [x] Specifica della simulazione di training: curve, learning rate, overfitting, rumore, punteggio (bozza in [Specifica del prototipo](#specifica-del-prototipo-simulazione-di-training))
 - [x] Regole della heatmap e loro legame con gli iperparametri (bozza nella stessa sezione)
 - [ ] Tarare le costanti della simulazione nei playtest
@@ -712,6 +715,7 @@ Spunti di design dal catalogo di simgrammar: vedi "Lezioni dai simulation game".
 - [x] Font nel progetto e prima schermata terminale in stile ascii.rest
 - [x] Sparkline e progress bar su `AsciiGrid`
 - [x] Heatmap e gauge su `AsciiGrid`
+- [x] Grafico a più righe su `AsciiGrid` (`chart()`): barre in ottavi su h righe, colonne evidenziate. Nella console di training la loss di train è un grafico alto 3 righe degli ultimi 300 passi, barre grigie e salti in chiaro, con "↑ jump" sotto il valore per qualche secondo: in una riga sola un picco non si vedeva
 - [ ] Definire il criterio di successo del prototipo (quante persone, cosa osservare)
 - [ ] Elenco delle variabili visibili e nascoste, con le relazioni tra loro
 - [ ] Lista delle anomalie scritte e delle soglie che le attivano

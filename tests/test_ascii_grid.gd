@@ -47,7 +47,15 @@ func _initialize() -> void:
 	_g.bitmap(0, 14, 2, 3, PackedByteArray([1, 0, 1, 1, 0, 1]))
 	failures += _check(_row(14, 2) == "█▄" and _row(15, 2) == " ▀", "bitmap packs two pixel rows per cell")
 
+	_g.chart(20, 0, 3, 2, PackedFloat32Array([0, 0.5, 1]), UiColors.FG, NAN, NAN, PackedByteArray([0, 0, 1]))
+	failures += _check(_row(0, 3, 20) == "  █" and _row(1, 3, 20) == "▁██", "chart stacks bars over rows")
+	failures += _check(_g._colors[20 + 2] == UiColors.BRIGHT and _g._colors[_g.cols + 20] == UiColors.FG, "chart marks columns")
+
 	failures += _check(AsciiGrid.wrap_words("the quick brown fox", 9) == PackedStringArray(["the quick", "brown fox"]), "wrap breaks at spaces")
+	_g.chart(20, 0, 3, 2, PackedFloat32Array([0, 0.5, 1]), UiColors.FG, NAN, NAN, PackedByteArray([0, 0, 1]))
+	failures += _check(_row(0, 3, 20) == "  █" and _row(1, 3, 20) == "▁██", "chart stacks bars over rows")
+	failures += _check(_g._colors[20 + 2] == UiColors.BRIGHT and _g._colors[_g.cols + 20] == UiColors.FG, "chart marks columns")
+
 	failures += _check(AsciiGrid.wrap_words("abcdefghij", 4) == PackedStringArray(["abcd", "efgh", "ij"]), "wrap cuts a word longer than the line")
 	failures += _check(AsciiGrid.typed_chars("ab. cd", 0.0) == 0, "typewriter starts empty")
 	failures += _check(AsciiGrid.typed_chars("ab. cd", 3.5 / 40.0) == 3, "typewriter prints up to the full stop")

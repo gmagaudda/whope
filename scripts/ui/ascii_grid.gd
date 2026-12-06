@@ -128,6 +128,30 @@ func sparkline(x: int, y: int, w: int, values: PackedFloat32Array, color := UiCo
 	put(x, y, line, color)
 
 
+## Like sparkline() but h rows tall: each column is a bar rising in eighths of a cell, so a
+## small jump shows h times bigger. Scaled to the visible values unless lo/hi are given.
+## Columns where marks is non-zero are drawn in mark_color (e.g. the moment of a spike).
+func chart(x: int, y: int, w: int, h: int, values: PackedFloat32Array, color := UiColors.FG,
+		lo := NAN, hi := NAN, marks := PackedByteArray(), mark_color := UiColors.BRIGHT) -> void:
+	var start := maxi(0, values.size() - w)
+	var tail := values.slice(start)
+	if tail.is_empty():
+		return
+	if is_nan(lo):
+		lo = Array(tail).min()
+	if is_nan(hi):
+		hi = Array(tail).max()
+	for c in tail.size():
+		var t := 0.5 if hi <= lo else clampf((tail[c] - lo) / (hi - lo), 0.0, 1.0)
+		# At least one eighth, so the lowest point still shows.
+		var eighths := maxi(1, roundi(t * h * 8))
+		var marked := start + c < marks.size() and marks[start + c] != 0
+		for r in h:
+			var level := eighths - (h - 1 - r) * 8  # eighths reaching into row r, counted from the bottom
+			if level > 0:
+				put(x + c, y + r, SPARK[mini(level, 8) - 1], mark_color if marked else color)
+
+
 ## A bar w cells wide that advances in eighths of a cell. Full only at ratio 1.
 func progress(x: int, y: int, w: int, ratio: float, color := UiColors.FG,
 		track_color := UiColors.DIM) -> void:

@@ -142,7 +142,9 @@ func execute(line: String) -> void:
 			boot()
 			return
 		"train":
-			println("train: no dataset loaded. the training run arrives with the prototype.", UiColors.DIM)
+			println("opening the training console...", UiColors.DIM)
+			if get_tree().current_scene == owner or get_tree().current_scene == self:
+				get_tree().change_scene_to_file.call_deferred("res://scenes/training.tscn")
 		_:
 			println("command not found: " + parts[0], UiColors.DIM)
 	command_entered.emit(line)
