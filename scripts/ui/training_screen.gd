@@ -1,7 +1,10 @@
 class_name TrainingScreen
 extends AsciiGrid
 ## The act-1 prototype (CONTEXT.md, "Prototipo e prossimi passi"): set up a run, watch it
-## train, steer it, and get a score. Left: run panel, sample, log, prompt. Right: the heatmap.
+## train, steer it, and get a score. Left: the run panel, and under it the control deck,
+## knobs, a switch, a lever and buttons you work with the mouse (or keys). Right: the heatmap,
+## and under it the guide and the log. Every control acts through run_command(), the same
+## commands the tests and the guide's bot type.
 ## Everything shown about the model comes from TrainingSim; validation is only ever seen
 ## through evals, never the true value.
 
@@ -12,12 +15,15 @@ const STEPS_PER_SECOND := 40.0
 const AUTO_EVAL_EVERY := 250
 const AUTO_SAVE_EVERY := 1000
 const HEAT_TICK := 0.15
-## shortcut: heatmap is 32×44 to fit beside the run panel, not the spec's 64×44; revisit
-## when the desktop has real windows.
+## shortcut: heatmap is 32×24 to fit beside the run panel and the deck, not the spec's
+## 64×44; revisit when the desktop has real windows.
 const HEAT_W := 32
-const HEAT_H := 44
+const HEAT_H := 24
 const LEFT_W := 55
-const LOG_LINES := 6
+## Rows of the run panel; the control deck fills the rest of the left column.
+const RUN_H := 12
+## Width the log wraps at, in the box under the heatmap.
+const LOG_W := 32
 ## The train chart: one column per SAMPLE_EVERY steps (the highest loss in them, so a spike
 ## is never skipped), CHART_H rows tall. 30 columns cover the last 300 steps.
 const SAMPLE_EVERY := 10
@@ -45,15 +51,24 @@ const MEMORISED := ["terms of service: by using this site you agree to the terms
 		"click here to subscribe. click here to subscribe. click here to subscribe."]
 
 const HELP := [
-	"setup: params <n>  data <n>  dedup <0-1>  steps <n>  then 'start'",
-	"any time: lr <x>  wd <x>  dropout <x>  warmup <n>  clip on|off  batch <n>",
-	"running: eval [full]  save  ckpt  rollback <step>  pause  speed <1-8>  stop",
-	"mark: something odd on the heatmap? mark it while it's there.",
-	"numbers take k/m/b: params 350m, data 4b. 'tutorial' replays the guide, 'skip' hides it.",
-	"'exit' leaves.",
+	"turn knobs: click their left half (down) or right half (up), or scroll.",
+	"keys: enter start/stop, space pause, e eval, f full eval, s save, m mark, ← → lr, 1-4 speed, g guide, esc exit.",
+	"click a ▲ under the progress bar to roll back to that checkpoint.",
 ]
-## Rows of the guide box, at the bottom of the heatmap column.
-const GUIDE_H := 9
+## Rows of the guide box, under the heatmap.
+const GUIDE_H := 8
+
+## The knobs' ladders. LR goes up by the guide's notch (×1.5) per click.
+const MODEL_LADDER := [3e7, 6e7, 1.24e8, 3.5e8, 7.6e8, 1.5e9]
+const DATA_LADDER := [5e7, 1e8, 2e8, 5e8, 1e9, 2e9, 5e9, 1e10]
+const DEDUP_LADDER := [0.2, 0.4, 0.6, 0.8, 1.0]
+const STEPS_LADDER := [2000, 4000, 8000, 12000, 16000]
+const WD_LADDER := [0.0, 0.01, 0.03, 0.1, 0.3]
+const DROPOUT_LADDER := [0.0, 0.05, 0.1, 0.2, 0.3]
+const WARMUP_LADDER := [0, 100, 250, 500, 1000, 2000]
+const SPEEDS := [1, 2, 4, 8]
+## Where the guide's non-control focus points: rows of the run panel.
+const FOCUS_ROWS := {"chart": 4, "val": 7, "epoch": 1}
 
 ## The guided first run plays once per session; 'tutorial' brings it back.
 static var guide_done := false
@@ -85,9 +100,15 @@ var _sample := ""
 var _activity := ""
 var _activity_until := 0.0
 var _creature: Creature
-var _input := ""
-var _history := PackedStringArray()
-var _history_pos := 0
+## The deck: knobs by the command they send, buttons by id, and where each control sits
+## on the grid (x, y, w, h in cells).
+var knobs := {}
+var buttons := {}
+var clip_switch: DeckSwitch
+var speed_lever: DeckLever
+var _deck_cells := {}
+## Checkpoint marker under the mouse: its step, or -1.
+var _hover_ckpt := -1
 var _time := 0.0
 var _step_debt := 0.0
 var _heat_timer := 0.0
@@ -108,7 +129,9 @@ func _ready() -> void:
 	grab_focus()
 	_setup.lr = starting_lr(_setup.params)
 	_new_creature(1)
-	say("new run. set it up, then type 'start'. 'help' lists commands.", UiColors.BRIGHT)
+	_build_deck()
+	say("new run. set it up with the knobs, then press START.", UiColors.BRIGHT)
+	grid_resized.connect(_place_deck)
 	grid_resized.connect(_render)
 	# Opened as its own scene: 'exit' goes back to the lab terminal.
 	exited.connect(func() -> void:
@@ -118,8 +141,13 @@ func _ready() -> void:
 
 
 func say(text: String, color := UiColors.FG) -> void:
-	for line in wrap_words(text, LEFT_W - 4):
-		_log.append({"text": line, "color": color})
+	# A knob turned several clicks: one line, for the value it ended on.
+	var eq := text.find(" = ")
+	var key := text.left(eq + 3) if eq > 0 else ""
+	while key != "" and not _log.is_empty() and _log[-1].key == key:
+		_log.pop_back()
+	for line in wrap_words(text, LOG_W):
+		_log.append({"text": line, "color": color, "key": key})
 	_log = _log.slice(maxi(0, _log.size() - 100))
 
 
@@ -169,7 +197,7 @@ func _one_step() -> void:
 		_flash("saving", 0.6)
 	_report_new_events()
 	if sim.broken:
-		say("loss is NaN. the run is dead: roll back to a checkpoint ('ckpt' lists them).", UiColors.ALARM)
+		say("loss is NaN. the run is dead: click a ▲ under the progress bar to roll back.", UiColors.ALARM)
 	if sim.step >= planned_steps:
 		_finish()
 
@@ -231,7 +259,7 @@ func _finish() -> void:
 	say("score %d = %d base - %d wasted compute + %d anomalies" % [s.total, s.base, s.penalty, s.bonus], UiColors.BRIGHT)
 	say("best possible %.3f, your val %.3f (true value, no eval noise)." % [_forecast(), sim.val_loss])
 	# Only now, after the run, does the game say what was there to see (post-mortem).
-	say("anomalies on the heatmap: %d, marked: %d. 'again' for a new run." % [heat.shown, heat.noticed])
+	say("anomalies on the heatmap: %d, marked: %d. AGAIN for a new run." % [heat.shown, heat.noticed])
 
 
 ## Writes the run to user://playtests/: what the player did and when, what happened, and the
@@ -295,14 +323,13 @@ func _new_creature(size: int) -> void:
 	_creature = Creature.from_seed(randi(), size)
 
 
-func run_command(line: String) -> void:
-	say("> " + line, UiColors.DIM)
+## Runs one command. The deck sends them with echo off: the control moving is the echo.
+func run_command(line: String, echo := true) -> void:
+	if echo:
+		say("> " + line, UiColors.DIM)
 	if phase == Phase.RUNNING:
 		_cmd_log.append({"t": snappedf(_time - _run_started_at, 0.01), "step": sim.step,
 				"speed": speed, "paused": paused, "line": line, "guided": guide != null})
-	if not line.strip_edges().is_empty() and (_history.is_empty() or _history[-1] != line):
-		_history.append(line)
-	_history_pos = _history.size()
 	var parts := line.strip_edges().split(" ", false)
 	if parts.is_empty():
 		return
@@ -335,7 +362,7 @@ func _command(cmd: String, arg: String) -> void:
 					_setup.dataset_tokens = Guide.SMALL_DATA
 					say("new run, same lr, small dataset: 50m tokens.", UiColors.BRIGHT)
 				else:
-					say("new run with the same setup. change it, then 'start'.", UiColors.BRIGHT)
+					say("new run with the same setup. change it, then START.", UiColors.BRIGHT)
 		"eval":
 			if _require_running():
 				_eval(arg == "full")
@@ -353,10 +380,13 @@ func _command(cmd: String, arg: String) -> void:
 		"rollback":
 			if _require_running():
 				if not arg.is_valid_int() or arg not in _checkpoint_steps():
-					say("rollback <step>: one of the checkpoints ('ckpt')", UiColors.DIM)
+					say("rollback <step>: one of the checkpoints", UiColors.DIM)
 				else:
 					sim.rollback(int(arg))
 					_events_seen = sim.events.size()
+					# The chart shows the run as it is now: drop what came after the checkpoint.
+					_train_hist = _train_hist.slice(0, sim.step / SAMPLE_EVERY)
+					_train_marks = _train_marks.slice(0, _train_hist.size())
 					say("rolled back to step %s. what came after is wasted compute." % arg, UiColors.BRIGHT)
 		"pause", "resume":
 			if _require_running():
@@ -371,6 +401,8 @@ func _command(cmd: String, arg: String) -> void:
 		"stop":
 			if _require_running():
 				_finish()
+		"main":  # the big button: whatever the run needs next
+			_command({Phase.SETUP: "start", Phase.RUNNING: "stop", Phase.ENDED: "again"}[phase], "")
 		"mark":
 			if _require_running():
 				# Same answer either way: whether it was real is only told after the run.
@@ -383,14 +415,30 @@ func _command(cmd: String, arg: String) -> void:
 			guide = null
 			guide_done = true
 		_:
-			say("unknown command: %s ('help')" % cmd, UiColors.DIM)
+			say("unknown command: %s" % cmd, UiColors.DIM)
 
 
-## A learning rate that is clearly off, too low or too high: finding the right one from the
-## curves is the player's job, so the run never starts on the answer.
+## A learning rate on the LR knob that is clearly off, too low or too high: finding the right
+## one from the curves is the player's job, so the run never starts on the answer.
 static func starting_lr(params: float) -> float:
-	var off := randf_range(0.25, 0.6) if randf() < 0.5 else randf_range(1.6, 2.6)
-	return TrainingSim.optimal_lr(params) * off
+	var low := []
+	var high := []
+	for v: float in lr_ladder():
+		var r := v / TrainingSim.optimal_lr(params)
+		if r >= 0.25 and r <= 0.6:
+			low.append(v)
+		elif r >= 1.6 and r <= 2.6:
+			high.append(v)
+	var side := low if (randf() < 0.5 and not low.is_empty()) or high.is_empty() else high
+	return side[randi() % side.size()]
+
+
+## The LR knob's values: 1e-4 up by the guide's notch, one per click.
+static func lr_ladder() -> Array:
+	var out := []
+	for k in 14:
+		out.append(1e-4 * pow(Guide.NOTCH, k))
+	return out
 
 
 func score() -> Dictionary:
@@ -476,7 +524,7 @@ func _set_fixed(cmd: String, arg: String) -> void:
 	match cmd:
 		"params":
 			_setup.params = x
-			say("params = %s. bigger models usually want a smaller lr" % _fmt(x))
+			say("params = %s. bigger ones want a smaller lr" % _fmt(x))
 		"data":
 			_setup.dataset_tokens = x
 			say("data = %s tokens" % _fmt(x))
@@ -486,7 +534,6 @@ func _set_fixed(cmd: String, arg: String) -> void:
 		"steps":
 			planned_steps = int(x)
 			say("steps = %d" % planned_steps)
-	say("  forecast at the end: %.3f" % _forecast(), UiColors.DIM)
 
 
 ## The scaling-law forecast for the whole planned run, with a perfect learning rate.
@@ -498,7 +545,7 @@ func _forecast() -> float:
 
 func _require_running() -> bool:
 	if phase != Phase.RUNNING:
-		say("no run going. 'start' one first." if phase == Phase.SETUP else "the run is over. 'again'?", UiColors.DIM)
+		say("no run going: press START first." if phase == Phase.SETUP else "the run is over: AGAIN?", UiColors.DIM)
 	return phase == Phase.RUNNING
 
 
@@ -541,35 +588,157 @@ static func _trim(s: String) -> String:
 	return s.rstrip("0").rstrip(".") if s.contains(".") else s
 
 
+## Keys stand in for the deck's controls, for those who'd rather not reach for the mouse.
+const KEYS := {KEY_ENTER: "main", KEY_KP_ENTER: "main", KEY_SPACE: "pause", KEY_E: "eval",
+		KEY_F: "eval full", KEY_S: "save", KEY_M: "mark", KEY_ESCAPE: "exit"}
+
+
 func _gui_input(event: InputEvent) -> void:
+	var mm := event as InputEventMouseMotion
+	if mm:
+		var was := _hover_ckpt
+		_hover_ckpt = _ckpt_at(mm.position)
+		if _hover_ckpt != was:
+			mouse_default_cursor_shape = CURSOR_POINTING_HAND if _hover_ckpt >= 0 else CURSOR_ARROW
+		return
+	var mb := event as InputEventMouseButton
+	if mb and mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT and _ckpt_at(mb.position) >= 0:
+		_act("rollback %d" % _ckpt_at(mb.position))
+		accept_event()
+		return
 	var key := event as InputEventKey
-	if key == null or not key.pressed:
+	if key == null or not key.pressed or key.echo and key.keycode not in [KEY_LEFT, KEY_RIGHT]:
 		return
 	accept_event()
-	match key.keycode:
-		KEY_ENTER, KEY_KP_ENTER:
-			var line := _input
-			_input = ""
-			run_command(line)
-		KEY_BACKSPACE:
-			_input = _input.left(-1)
-		KEY_UP:
-			if _history_pos > 0:
-				_history_pos -= 1
-				_input = _history[_history_pos]
-		KEY_DOWN:
-			_history_pos = mini(_history.size(), _history_pos + 1)
-			_input = _history[_history_pos] if _history_pos < _history.size() else ""
-		_:
-			if key.unicode >= 32 and not key.ctrl_pressed:
-				_input += String.chr(key.unicode)
+	if key.keycode in KEYS:
+		var line: String = KEYS[key.keycode]
+		if line == "pause" and paused:
+			line = "resume"
+		_press_visual(line)
+		_act(line)
+	elif key.keycode in [KEY_LEFT, KEY_RIGHT]:
+		knobs.lr.turn(1 if key.keycode == KEY_RIGHT else -1)
+	elif key.keycode >= KEY_1 and key.keycode <= KEY_4:
+		speed_lever.pull(key.keycode - KEY_1)
+	elif key.keycode == KEY_G:
+		_act("skip" if guide else "tutorial")
+
+
+## A command from the deck or a key: no echo in the log, the control moving says it.
+func _act(line: String) -> void:
+	run_command(line, false)
+
+
+## Lights the button a key stands for, so the key and the button feel like one thing.
+func _press_visual(line: String) -> void:
+	var id := {"eval full": "full", "resume": "pause"}.get(line, line) as String
+	if buttons.has(id):
+		buttons[id]._lit = DeckButton.FLASH
+		buttons[id].queue_redraw()
+
+
+func _build_deck() -> void:
+	# Two bands of knobs in titled sections (see _render_deck_frames), buttons under them.
+	var y := RUN_H
+	_knob("MODEL", "params", MODEL_LADDER, Rect2i(1, y, 9, 4), _fmt, "selector")
+	_knob("DATA", "data", DATA_LADDER, Rect2i(10, y, 9, 4), _fmt, "selector")
+	_knob("DEDUP", "dedup", DEDUP_LADDER, Rect2i(19, y, 9, 4), _fmt, "selector")
+	_knob("STEPS", "steps", STEPS_LADDER, Rect2i(28, y, 9, 4), func(v: Variant) -> String: return "%dk" % (v / 1000), "selector")
+	speed_lever = DeckLever.new("SPEED", SPEEDS.map(func(v: int) -> String: return "%dx" % v))
+	speed_lever.changed.connect(func(i: int) -> void: _act("speed %d" % SPEEDS[i]))
+	_add(speed_lever, Rect2i(39, y, 14, 4))
+	_knob("LR", "lr", lr_ladder(), Rect2i(5, y + 5, 9, 4), Guide.fmt_lr, "big")
+	_knob("DECAY", "wd", WD_LADDER, Rect2i(19, y + 5, 9, 4), _fmt, "small")
+	_knob("DROPOUT", "dropout", DROPOUT_LADDER, Rect2i(28, y + 5, 9, 4), _fmt, "small")
+	_knob("WARMUP", "warmup", WARMUP_LADDER, Rect2i(38, y + 5, 9, 4), _fmt, "bar")
+	clip_switch = DeckSwitch.new("CLIP")
+	clip_switch.toggled.connect(func(on: bool) -> void: _act("clip on" if on else "clip off"))
+	_add(clip_switch, Rect2i(47, y + 5, 7, 4))
+	var x := 2
+	for b: Array in [["main", "START", "enter", 9], ["pause", "PAUSE", "space", 9], ["eval", "EVAL", "e", 7],
+			["full", "FULL", "f", 7], ["save", "SAVE", "s", 7], ["mark", "MARK", "m", 7]]:
+		var button := DeckButton.new(b[1], b[2])
+		var line: String = {"full": "eval full"}.get(b[0], b[0])
+		button.pressed.connect(func() -> void: _act("resume" if line == "pause" and paused else line))
+		buttons[b[0]] = button
+		_add(button, Rect2i(x, y + 10, b[3], 3))
+		x += b[3] + 1
+	_place_deck()
+
+
+func _knob(name_: String, cmd: String, ladder: Array, cells: Rect2i, fmt: Callable, style: String) -> void:
+	var k := DeckKnob.new(name_, ladder, fmt, style)
+	k.changed.connect(func(i: int) -> void: _act("%s %s" % [cmd, str(ladder[i])]))
+	knobs[cmd] = k
+	_add(k, cells)
+
+
+func _add(c: DeckControl, cells: Rect2i) -> void:
+	add_child(c)
+	_deck_cells[c] = cells
+
+
+func _place_deck() -> void:
+	for c: DeckControl in _deck_cells:
+		var r: Rect2i = _deck_cells[c]
+		c.place(self, r.position.x, r.position.y, r.size.x, r.size.y)
+
+
+## Points every control at the run's current values, enables what makes sense in this phase,
+## and lights the one the guide is talking about.
+func _sync_deck() -> void:
+	if knobs.is_empty():
+		return
+	var running := phase == Phase.RUNNING
+	var cfg: Dictionary = sim.config if phase != Phase.SETUP else _setup
+	var shown := {"params": cfg.params, "data": cfg.dataset_tokens, "dedup": cfg.dedup,
+			"steps": planned_steps, "lr": cfg.lr, "wd": cfg.weight_decay, "dropout": cfg.dropout,
+			"warmup": cfg.warmup}
+	for cmd: String in knobs:
+		knobs[cmd].show_value(float(shown[cmd]))
+		knobs[cmd].enabled = phase == Phase.SETUP or cmd not in ["params", "data", "dedup", "steps"]
+	clip_switch.on = cfg.clipping
+	speed_lever.index = SPEEDS.find(speed)
+	buttons.main.label = {Phase.SETUP: "START", Phase.RUNNING: "STOP", Phase.ENDED: "AGAIN"}[phase]
+	buttons.pause.label = "RESUME" if paused else "PAUSE"
+	for id in ["pause", "eval", "full", "save", "mark"]:
+		buttons[id].enabled = running
+	var focus := guide.focus(sim != null and sim.broken) if guide else ""
+	for c: DeckControl in _deck_cells:
+		c.highlight = false
+	if focus == "lr" or focus == "speed":
+		(knobs.lr if focus == "lr" else speed_lever).highlight = true
+	elif buttons.has(focus):
+		buttons[focus].highlight = true
+	for c: DeckControl in _deck_cells:
+		c.queue_redraw()
+
+
+## Checkpoints as markers under the progress bar: [step, column].
+func _ckpt_markers() -> Array:
+	if phase != Phase.RUNNING:
+		return []
+	return Array(_checkpoint_steps()).map(func(st: String) -> Array:
+		return [int(st), 2 + roundi(float(st) / planned_steps * 35.0)])
+
+
+## The checkpoint whose marker is under the pixel position p, or -1.
+func _ckpt_at(p: Vector2) -> int:
+	var c := ((p - cell_origin()) / cell).floor()
+	if int(c.y) != 3:
+		return -1
+	for m: Array in _ckpt_markers():
+		if m[1] == int(c.x):
+			return m[0]
+	return -1
 
 
 func _render() -> void:
 	clear()
+	_sync_deck()
 	var running := phase != Phase.SETUP
 	var cfg: Dictionary = sim.config if running else _setup
-	box(0, 0, LEFT_W, rows, "single", "run · %s params" % _fmt(cfg.params), UiColors.DIM)
+	box(0, 0, LEFT_W, RUN_H, "single", "run · %s params" % _fmt(cfg.params), UiColors.DIM)
 	var x := 2
 	var w := LEFT_W - 4
 	var step := sim.step if running else 0
@@ -578,6 +747,7 @@ func _render() -> void:
 	put(x, 1, "step %d/%d  tokens %s  epoch %.2f" % [step, planned_steps, _fmt(tokens), epochs])
 	progress(x, 2, 36, float(step) / planned_steps)
 	put(x + 37, 2, "%3d%%" % roundi(100.0 * step / planned_steps), UiColors.DIM)
+	_render_checkpoints()
 
 	var train := sim.train_loss if running else log(TrainingSim.VOCAB)
 	put(x, 4, "train  %s" % _loss_text(train), UiColors.BRIGHT)
@@ -590,57 +760,76 @@ func _render() -> void:
 	put(x, 7, "val    %s" % _loss_text(_last_eval), UiColors.BRIGHT)
 	sparkline(x + 16, 7, CHART_W, _eval_hist)
 	put(x, 8, "best possible %.3f   ppl %s" % [_forecast(), "—" if is_nan(_last_eval) else "%.0f" % exp(_last_eval)], UiColors.DIM)
+	_render_activity(x + 34, 8)
 	put(x, 9, "grad", UiColors.DIM)
 	var norm := sim.grad_norm if running else 1.0
 	gauge(x + 7, 9, 30, (norm if is_finite(norm) else GRAD_FULL) / GRAD_FULL, GRAD_ALARM)
 	put(x + 38, 9, "%.1f" % norm if is_finite(norm) else "inf", UiColors.DIM)
-	put(x, 10, "lr %s  wd %s  drop %s  clip %s  warm %d" % [Guide.fmt_lr(cfg.lr),
-			_fmt(cfg.weight_decay), _fmt(cfg.dropout),
-			_fmt(cfg.clipping), cfg.warmup], UiColors.DIM)
-
-	_render_activity(x, 11)
+	put(x, 10, "says", UiColors.DIM)
+	put(x + 7, 10, (_sample if _sample != "" else "(nothing yet: no eval)").left(w - 7), UiColors.FG if _sample != "" else UiColors.DIM)
 	_render_creature()
 
-	put(1, 12, "─".repeat(LEFT_W - 2), UiColors.DIM)
-	put(x, 12, " sample ", UiColors.DIM)
-	var lines := wrap_words(_sample if _sample != "" else "(no eval yet)", w)
-	for i in mini(2, lines.size()):
-		put(x, 13 + i, lines[i], UiColors.FG if _sample != "" else UiColors.DIM)
-
-	put(1, 15, "─".repeat(LEFT_W - 2), UiColors.DIM)
-	put(x, 15, " log ", UiColors.DIM)
-	var tail := _log.slice(maxi(0, _log.size() - LOG_LINES))
-	for i in tail.size():
-		put(x, 16 + i, tail[i].text, tail[i].color)
-	put(1, rows - 3, "─".repeat(LEFT_W - 2), UiColors.DIM)
-	var cursor := "█" if int(_time * 2.0) % 2 == 0 else " "
-	put(x, rows - 2, ("> " + _input + cursor).right(w), UiColors.BRIGHT)
+	_render_deck_frames()
 
 	var hx := LEFT_W
-	box(hx, 0, cols - hx, rows, "single", "heatmap · mind", UiColors.DIM)
+	box(hx, 0, cols - hx, HEAT_H / 2 + 2, "single", "heatmap · mind · alive %d" % heat.life.population(), UiColors.DIM)
 	bitmap(hx + 2, 1, HEAT_W, HEAT_H, heat.life.visible())
-	put(hx + 2, rows - 2, "alive %d" % heat.life.population(), UiColors.DIM)
-	_render_guide(hx)
+	var ly := HEAT_H / 2 + 2
+	box(hx, ly, cols - hx, rows - ly, "single", "log", UiColors.DIM)
+	var log_rows := rows - ly - 2 - (GUIDE_H - 1 if guide else 0)
+	var tail := _log.slice(maxi(0, _log.size() - log_rows))
+	for i in tail.size():
+		put(hx + 2, rows - 1 - tail.size() + i, tail[i].text, tail[i].color)
+	_render_guide(hx, ly)
 
 
-## The guide's line, typed out in a box over the bottom of the heatmap, and an arrow at the
-## row it is talking about.
-func _render_guide(hx: int) -> void:
+## The deck's sections: one titled frame per group of controls, sharing edges with each
+## other and with the run panel above (its bottom edge is their top edge).
+const DECK_SECTIONS := [
+	[0, 38, 0, "setup · fixed once it runs"], [37, 18, 0, "pace"],
+	[0, 19, 5, "learning"], [18, 20, 5, "regularise"], [37, 18, 5, "stability"],
+]
+
+
+func _render_deck_frames() -> void:
+	var top := RUN_H - 1
+	for sec: Array in DECK_SECTIONS:
+		box(sec[0], top + sec[2], sec[1], 6, "single", sec[3], UiColors.DIM)
+	# Where edges meet, the right junctions instead of corners.
+	for j: Array in [[0, 0, "├"], [37, 0, "┬"], [LEFT_W - 1, 0, "┤"], [0, 5, "├"], [18, 5, "┬"],
+			[37, 5, "┼"], [LEFT_W - 1, 5, "┤"], [18, 10, "┴"], [37, 10, "┴"]]:
+		put(j[0], top + j[1], j[2], UiColors.DIM)
+
+
+## Checkpoint markers under the progress bar; the one under the mouse says what a click does.
+func _render_checkpoints() -> void:
+	var focus := guide.focus(sim != null and sim.broken) if guide else ""
+	var blink := int(_time * 3.0) % 2 == 0
+	for m: Array in _ckpt_markers():
+		var lit: bool = m[0] == _hover_ckpt or (focus == "ckpt" and m[0] == 0 and blink)
+		put(m[1], 3, "▲", UiColors.BRIGHT if lit else UiColors.DIM)
+	if _hover_ckpt >= 0:
+		put(40, 3, "back to %d" % _hover_ckpt, UiColors.BRIGHT)
+
+
+## The guide's line, typed out in a box under the heatmap, and an arrow at the panel row it
+## is talking about (controls light up by themselves, see _sync_deck()).
+func _render_guide(hx: int, y: int) -> void:
 	if guide == null:
 		return
 	var broken := sim != null and sim.broken
-	dialog(hx, rows - GUIDE_H, cols - hx, GUIDE_H, "guide · 'skip' hides it",
+	dialog(hx, y, cols - hx, GUIDE_H, "guide · g hides it",
 			guide.current_text(broken), guide.shown(_time, broken), false, UiColors.BRIGHT)
-	var row := rows - 2 if broken or guide.focus() == -2 else guide.focus()
-	if row >= 0 and int(_time * 2.0) % 2 == 0:
-		put(LEFT_W - 3, row, "←", UiColors.BRIGHT)
+	var focus := guide.focus(broken)
+	if FOCUS_ROWS.has(focus) and int(_time * 2.0) % 2 == 0:
+		put(LEFT_W - 3, FOCUS_ROWS[focus], "←", UiColors.BRIGHT)
 
 
 func _render_activity(x: int, y: int) -> void:
 	if phase == Phase.SETUP:
-		put(x, y, "waiting for 'start'", UiColors.DIM)
+		put(x, y, "ready", UiColors.DIM)
 	elif phase == Phase.ENDED:
-		put(x, y, "run over · score %d" % score().total, UiColors.BRIGHT)
+		put(x, y, "score %d" % score().total, UiColors.BRIGHT)
 	elif sim.broken:
 		Activity.draw(self, x, y, "failed", "diverged (NaN)", _time, UiColors.ALARM)
 	elif paused:

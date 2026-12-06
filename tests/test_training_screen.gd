@@ -165,12 +165,64 @@ func _initialize() -> void:
 	t.run_command("skip")
 	failures += _check(t.guide == null, "'skip' hides it")
 
+	# The deck: the same run, worked by hand.
+	var d := TrainingScreen.new()
+	d.save_playtests = false
+	d.size = Vector2(1280, 720)
+	root.add_child(d)
+	await process_frame
+	var lr0: float = d._setup.lr
+	d.knobs.lr.turn(1)
+	failures += _check(is_equal_approx(d._setup.lr, lr0 * Guide.NOTCH), "one click on LR is one notch")
+	d.knobs.lr.turn(1)
+	failures += _check(Array(d.log_text()).filter(func(l: String) -> bool: return l.begins_with("lr =")).size() == 1, "turning a knob coalesces its log lines (%s)" % [d.log_text()])
+	var lr1: float = d._setup.lr
+	var left := InputEventMouseButton.new()
+	left.button_index = MOUSE_BUTTON_LEFT
+	left.pressed = true
+	left.position = Vector2(5, 40)
+	d.knobs.lr._gui_input(left)
+	failures += _check(is_equal_approx(d._setup.lr, lr1 / Guide.NOTCH), "a click on the left half turns it down")
+	var swipe := InputEventMouseButton.new()
+	swipe.button_index = MOUSE_BUTTON_WHEEL_UP
+	swipe.pressed = true
+	swipe.factor = 0.4
+	for i in 30:  # a trackpad swipe: a burst of small scrolls in one moment
+		d.knobs.lr._gui_input(swipe)
+	failures += _check(is_equal_approx(d._setup.lr, lr1), "a trackpad swipe moves it one click, not thirty")
+	d.knobs.steps.turn(-1)
+	failures += _check(d.planned_steps == 4000, "STEPS knob sets the plan (%d)" % d.planned_steps)
+	d.buttons.main.press()
+	failures += _check(d.phase == TrainingScreen.Phase.RUNNING, "START starts")
+	await process_frame
+	failures += _check(not d.knobs.params.enabled and d.buttons.eval.enabled, "setup knobs lock, run buttons unlock")
+	d.speed_lever.pull(2)
+	failures += _check(d.speed == 4, "SPEED lever at 4x")
+	d.clip_switch.flip()
+	failures += _check(d.sim.config.clipping, "CLIP switch")
+	d.advance(10.0)
+	d.buttons.save.press()
+	var at := d.sim.step
+	d.advance(2.0)
+	var m: Array = d._ckpt_markers().filter(func(mk: Array) -> bool: return mk[0] == at)[0]
+	var click := InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.pressed = true
+	click.position = d.cell_origin() + (Vector2(m[1], 3) + Vector2(0.5, 0.5)) * d.cell
+	d._gui_input(click)
+	failures += _check(d.sim.step == at, "clicking a ▲ rolls back to it (%d vs %d)" % [d.sim.step, at])
+	d.buttons.main.press()
+	failures += _check(d.phase == TrainingScreen.Phase.ENDED and d.buttons.main.label == "STOP", "STOP ends (label updates next frame)")
+	await process_frame
+	failures += _check(d.buttons.main.label == "AGAIN", "then reads AGAIN")
+	d.queue_free()
+
 	print("test_training_screen: %s" % ("OK" if failures == 0 else "%d FAILED" % failures))
 	quit(1 if failures else 0)
 
 
 func _said(t: TrainingScreen, text: String) -> bool:
-	return "\n".join(t.log_text()).contains(text)
+	return " ".join(t.log_text()).contains(text)
 
 
 func _check(cond: bool, label: String) -> int:

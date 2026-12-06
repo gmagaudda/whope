@@ -284,10 +284,15 @@ func image(x: float, y: float, tex: Texture2D, scale := 4) -> void:
 	queue_redraw()
 
 
+## Top-left pixel of cell (0, 0): the grid is centred in the leftover pixels, snapped to
+## whole pixels so glyphs stay crisp.
+func cell_origin() -> Vector2:
+	return ((size - Vector2(cols, rows) * cell) / 2).floor()
+
+
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), background)
-	# Centre the grid in the leftover pixels, snapped to whole pixels so glyphs stay crisp.
-	draw_set_transform(((size - Vector2(cols, rows) * cell) / 2).floor())
+	draw_set_transform(cell_origin())
 	var ascent := FONT.get_ascent(FONT_SIZE)
 	# Draw each row as runs of same-coloured text: far fewer draw calls than one per cell.
 	for r in rows:
