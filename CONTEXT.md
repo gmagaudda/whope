@@ -679,7 +679,7 @@ Lo stato della run si ricostruisce dal seed, dalla configurazione e dalle azioni
 { passo, tipo, dati, causa }
 ```
 
-Tipi minimi: `RunAvviata` (configurazione, seed), `ParametroCambiato`, `CheckpointSalvato`, `RollbackA`, `Valutazione`, `PiccoIniziato`, `Divergenza`, `AnomaliaMostrata`, `RunConclusa`.
+Tipi minimi: `RunAvviata` (configurazione, seed), `ParametroCambiato`, `CheckpointSalvato`, `RollbackA`, `Valutazione`, `PiccoIniziato`, `Divergenza`, `AnomaliaMostrata`, `RunConclusa`. Nel codice (`TrainingSim.events`) hanno nomi inglesi: `run_started`, `param_changed`, `checkpoint_saved`, `rollback`, `evaluation`, `spike_started`, `divergence`, `run_ended`; `AnomaliaMostrata` arriverà con la heatmap. Il replay riapplica solo le azioni del giocatore: picchi e divergenze si ripresentano da soli, perché dipendono dal seed.
 
 ### Punteggio del prototipo
 
@@ -699,7 +699,8 @@ Le curve e il feed dei campioni sono i due monitor di un vero ciclo di training,
 
 Spunti di design dal catalogo di simgrammar: vedi "Lezioni dai simulation game".
 
-- [ ] Prototipo dell'addestramento in tempo reale, su un registro di eventi con seed
+- [x] Motore della simulazione di training, senza grafica: `TrainingSim` in `scripts/sim/training_sim.gd` (legge di scala, learning rate, picchi con preavviso, divergenza, ripetizione dei dati, memorizzazione, eval rumorose, checkpoint e rollback, punteggio, replay dal registro)
+- [ ] Prototipo dell'addestramento in tempo reale: la scena che collega `TrainingSim` a terminale, curve, heatmap e punteggio
 - [x] Specifica della simulazione di training: curve, learning rate, overfitting, rumore, punteggio (bozza in [Specifica del prototipo](#specifica-del-prototipo-simulazione-di-training))
 - [x] Regole della heatmap e loro legame con gli iperparametri (bozza nella stessa sezione)
 - [ ] Tarare le costanti della simulazione nei playtest
