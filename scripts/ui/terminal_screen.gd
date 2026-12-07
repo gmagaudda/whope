@@ -53,6 +53,7 @@ var _blink := 0.0
 
 
 func _ready() -> void:
+	UiColors.phosphor = UiColors.PHOSPHOR.white
 	focus_mode = Control.FOCUS_ALL
 	grab_focus()
 	grid_resized.connect(_render)

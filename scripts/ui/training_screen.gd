@@ -141,6 +141,7 @@ func _ready() -> void:
 	super()
 	focus_mode = Control.FOCUS_ALL
 	grab_focus()
+	UiColors.phosphor = UiColors.PHOSPHOR.green
 	if carried_cycle:
 		cycle = carried_cycle
 	_setup.lr = starting_lr(_setup.params)

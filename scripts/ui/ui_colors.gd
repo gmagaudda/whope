@@ -1,6 +1,7 @@
 class_name UiColors
 ## Work-interface palette, taken from ascii.rest's dark theme: monochrome on near-black.
-## Saturated colour is reserved for creatures and for the alarm register (see CONTEXT.md).
+## Saturated colour is reserved for creatures and for the alarm register (see CONTEXT.md):
+## the CRT glass leaves it alone and lights everything grey in the window's phosphor.
 
 const BG := Color("#131518")
 const PANEL := Color("#1d1f23")
@@ -10,17 +11,12 @@ const DIM := Color("#6b717a")
 ## Alarm register only: critical states the player caused. Never for what the model hides.
 const ALARM := Color("#e5484d")
 
-## Colour with meaning (decided 2026-12-06: the monochrome desktop read as a tool, not a
-## game). Each kind of thing has its own pastel, so colour says what something is.
-## Red stays reserved for the alarm register.
-const GOAL := Color("#e8c170")  # what the world asks for: gold
-const GOOD := Color("#8fd19e")
-## Data sources, one hue each; the profile a mix gives is drawn in their blend.
-const SOURCE := {
-	"web": Color("#7aa2f7"),
-	"code": Color("#9ece6a"),
-	"papers": Color("#e0af68"),
-	"books": Color("#f78c6c"),
-	"chats": Color("#bb9af7"),
-	"synthetic": Color("#7dcfff"),
+## One phosphor per window (decided 2026-12-07, style of ardor.cloud/retro-computer): the
+## CRT glass lights each window's grey interface in its own hue. A window sets `phosphor`.
+const PHOSPHOR := {
+	"amber": Color(1.0, 0.62, 0.25),
+	"green": Color(0.35, 1.0, 0.5),
+	"cyan": Color(0.35, 0.85, 1.0),
+	"white": Color(0.85, 0.9, 1.0),
 }
+static var phosphor: Color = PHOSPHOR.amber

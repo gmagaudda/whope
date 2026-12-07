@@ -22,6 +22,10 @@ window/size/viewport_height=720
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 
+[autoload]
+
+Crt="*res://scripts/ui/crt.gd"
+
 [rendering]
 
 renderer/rendering_method="gl_compatibility"
