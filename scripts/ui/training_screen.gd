@@ -67,11 +67,20 @@ const WD_LADDER := [0.0, 0.01, 0.03, 0.1, 0.3]
 const DROPOUT_LADDER := [0.0, 0.05, 0.1, 0.2, 0.3]
 const WARMUP_LADDER := [0, 100, 250, 500, 1000, 2000]
 const SPEEDS := [1, 2, 4, 8]
+## What a memorising, uneasy model writes when an anomaly is on the heatmap: too good, too sure.
+const EERIE := ["sow before the fourteenth. the rain will not come this year.",
+		"the eastern districts will report late. plant early there."]
+## Which controls each deck section holds, to tell the locked ones.
+const SECTION_CONTROLS := [["params", "data", "dedup", "steps"], ["speed"], ["lr"], ["wd", "dropout"], ["warmup", "clip"]]
+## The second lesson of the guide (when to stop) has been played.
+static var taught_stop := false
 ## Where the guide's non-control focus points: rows of the run panel.
 const FOCUS_ROWS := {"chart": 4, "val": 7, "epoch": 1}
 
 ## The guided first run plays once per session; 'tutorial' brings it back.
 static var guide_done := false
+## The cycle carried across scenes when the run's data comes from the mixer and back.
+static var carried_cycle: CycleState
 
 enum Phase { SETUP, RUNNING, ENDED }
 
@@ -83,6 +92,9 @@ var speed := 1
 var paused := false
 ## Before the first start it just idles, so the panel isn't empty.
 var heat := MindHeatmap.new(HEAT_W, HEAT_H, 1, 1 << 30)
+## The cycle this console is part of: clocks, compute budget, the runs so far.
+var cycle := CycleState.new(randi())
+var report: ReportScreen
 
 var _setup := TrainingSim.DEFAULTS.duplicate()
 var _log: Array[Dictionary] = []
@@ -109,6 +121,8 @@ var speed_lever: DeckLever
 var _deck_cells := {}
 ## Checkpoint marker under the mouse: its step, or -1.
 var _hover_ckpt := -1
+## Controls touched since this mission began: new ones blink until then.
+var _touched := {}
 var _time := 0.0
 var _step_debt := 0.0
 var _heat_timer := 0.0
@@ -127,9 +141,12 @@ func _ready() -> void:
 	super()
 	focus_mode = Control.FOCUS_ALL
 	grab_focus()
+	if carried_cycle:
+		cycle = carried_cycle
 	_setup.lr = starting_lr(_setup.params)
 	_new_creature(1)
 	_build_deck()
+	_apply_mission()
 	say("new run. set it up with the knobs, then press START.", UiColors.BRIGHT)
 	grid_resized.connect(_place_deck)
 	grid_resized.connect(_render)
@@ -138,6 +155,10 @@ func _ready() -> void:
 		if get_tree().current_scene == self:
 			get_tree().change_scene_to_file.call_deferred("res://scenes/main.tscn"))
 	_render()
+	# The briefing of the first mission, only when this is the game (not a test harness).
+	# With data from the mixer, the request was already on the mixer's screen.
+	if get_tree().current_scene == self and cycle.mix.is_empty():
+		open_report.call_deferred()
 
 
 func say(text: String, color := UiColors.FG) -> void:
@@ -236,6 +257,8 @@ func _pick_sample(loss: float) -> String:
 	if is_nan(loss):
 		return "▯▯▯▯▯▯▯▯▯▯▯▯"
 	var variant := _eval_hist.size() % 2
+	if cycle.mission().anomalies > 1 and heat.anomaly_visible(_time):
+		return EERIE[variant]
 	if sim.epochs() > TrainingSim.MEMORISE_AFTER + 1.0:
 		return MEMORISED[variant]
 	for band: Array in SAMPLES:
@@ -255,11 +278,14 @@ func _finish() -> void:
 	var s := score()
 	if save_playtests:
 		_save_playtest(s)
+	cycle.record_run({"val_loss": sim.val_loss, "epochs": sim.epochs(), "steps": sim.step,
+			"params": sim.config.params, "dedup": sim.config.dedup, "anomalies_shown": heat.shown, "anomalies_marked": heat.noticed,
+			"score": s.total, "best_possible": _forecast()})
 	say("run over at step %d." % sim.step, UiColors.BRIGHT)
 	say("score %d = %d base - %d wasted compute + %d anomalies" % [s.total, s.base, s.penalty, s.bonus], UiColors.BRIGHT)
 	say("best possible %.3f, your val %.3f (true value, no eval noise)." % [_forecast(), sim.val_loss])
 	# Only now, after the run, does the game say what was there to see (post-mortem).
-	say("anomalies on the heatmap: %d, marked: %d. AGAIN for a new run." % [heat.shown, heat.noticed])
+	say("anomalies on the heatmap: %d, marked: %d. NEXT for the report." % [heat.shown, heat.noticed])
 
 
 ## Writes the run to user://playtests/: what the player did and when, what happened, and the
@@ -358,11 +384,13 @@ func _command(cmd: String, arg: String) -> void:
 			if phase == Phase.ENDED:
 				phase = Phase.SETUP
 				_setup = sim.config.duplicate()  # with the lr the run ended on: the one that worked
-				if guide and guide.wants_small_data():
-					_setup.dataset_tokens = Guide.SMALL_DATA
-					say("new run, same lr, small dataset: 50m tokens.", UiColors.BRIGHT)
-				else:
-					say("new run with the same setup. change it, then START.", UiColors.BRIGHT)
+				_train_hist.clear()
+				_train_marks.clear()
+				_eval_hist.clear()
+				_last_eval = NAN
+				_sample = ""
+				_apply_mission()
+				say("run %d: %s. same lr as last time." % [cycle.run + 1, cycle.mission().domain], UiColors.BRIGHT)
 		"eval":
 			if _require_running():
 				_eval(arg == "full")
@@ -462,6 +490,8 @@ func _update_guide() -> void:
 	if guide == null:
 		return
 	guide.update(self, _time)
+	if guide.stage == "done":
+		taught_stop = true
 	if not guide.active:
 		guide = null
 		guide_done = true
@@ -471,10 +501,13 @@ func _start() -> void:
 	if phase != Phase.SETUP:
 		say("a run is already going", UiColors.DIM)
 		return
+	if start_blocked() != "":
+		say(start_blocked(), UiColors.BRIGHT)
+		return
 	_cmd_log.clear()
 	_run_started_at = _time
 	sim = TrainingSim.new(_setup, randi())
-	heat = MindHeatmap.new(HEAT_W, HEAT_H, sim.events[0].data.seed, planned_steps)
+	heat = MindHeatmap.new(HEAT_W, HEAT_H, sim.events[0].data.seed, planned_steps, cycle.mission().anomalies)
 	_target_tokens = float(planned_steps * _setup.batch * _setup.context)
 	phase = Phase.RUNNING
 	paused = false
@@ -545,7 +578,7 @@ func _forecast() -> float:
 
 func _require_running() -> bool:
 	if phase != Phase.RUNNING:
-		say("no run going: press START first." if phase == Phase.SETUP else "the run is over: AGAIN?", UiColors.DIM)
+		say("no run going: press START first." if phase == Phase.SETUP else "the run is over: NEXT?", UiColors.DIM)
 	return phase == Phase.RUNNING
 
 
@@ -580,7 +613,7 @@ static func _fmt(v: Variant) -> String:
 
 ## 0.00284 → "2.8e-3". GDScript's % has no %e or %g.
 static func _sci(x: float) -> String:
-	var e := floori(log(x) / log(10.0))
+	var e := floori(log(x) / log(10.0) + 1e-9)
 	return "%.1fe%d" % [x / pow(10.0, e), e]
 
 
@@ -625,8 +658,80 @@ func _gui_input(event: InputEvent) -> void:
 
 
 ## A command from the deck or a key: no echo in the log, the control moving says it.
+## NEXT at the end of a run opens the report; that isn't a command (the guide waits on).
 func _act(line: String) -> void:
+	if line == "main" and phase == Phase.ENDED:
+		open_report()
+		return
 	run_command(line, false)
+
+
+## Fits the setup to the mission being prepared: its dataset, its model sizes, its guide.
+func _apply_mission() -> void:
+	var m := cycle.mission()
+	var data := cycle.mission_data()
+	if not data.is_empty():
+		_setup.dataset_tokens = data[0]
+		_setup.dedup = data[1]
+	var ladder_lo := MODEL_LADDER.find(m.get("min_params", MODEL_LADDER[0]))
+	var ladder_hi := MODEL_LADDER.find(m.get("max_params", MODEL_LADDER[-1]))
+	_setup.params = clampf(_setup.params, MODEL_LADDER[ladder_lo], MODEL_LADDER[ladder_hi])
+	if not knobs.is_empty():
+		knobs.params.lo = ladder_lo
+		knobs.params.hi = ladder_hi
+	_touched.clear()
+	# The second lesson belongs to the small-data mission.
+	if m.id == "crops" and not taught_stop and guide == null:
+		guide = Guide.new()
+		guide.start_part_two(_time)
+
+
+## Compute the planned run would spend.
+func setup_cost() -> float:
+	return CycleState.run_cost(_setup.params, planned_steps, _setup.batch, _setup.context)
+
+
+func over_budget() -> bool:
+	return setup_cost() > cycle.budget * 1.0001
+
+
+## Why START can't be pressed now, or "".
+func start_blocked() -> String:
+	if cycle.needs_choice():
+		return "choose the data first."
+	if over_budget():
+		return "over the compute budget: a smaller MODEL or fewer STEPS."
+	return ""
+
+
+## The report over the console: evaluate, decide, the world reacts; or, before the first
+## run, the first mission's briefing.
+func open_report() -> void:
+	if report != null or phase == Phase.RUNNING:
+		return
+	report = ReportScreen.new(self)
+	add_child(report)
+	report.grab_focus()
+
+
+## Called by the report once the world has answered: set up the next run, or a new cycle.
+func next_run(new_cycle := false) -> void:
+	if new_cycle:
+		cycle = CycleState.new(randi())
+	# A run built on the mixer: back to the mixer for the next one.
+	if not cycle.mix.is_empty() and get_tree().current_scene == self:
+		cycle.mix = {}
+		carried_cycle = cycle
+		get_tree().change_scene_to_file.call_deferred("res://scenes/mixer.tscn")
+		return
+	if report:
+		report.queue_free()
+		report = null
+	grab_focus()
+	if phase == Phase.ENDED:
+		run_command("again", false)
+	else:
+		_apply_mission()
 
 
 ## Lights the button a key stands for, so the key and the button feel like one thing.
@@ -652,7 +757,9 @@ func _build_deck() -> void:
 	_knob("DROPOUT", "dropout", DROPOUT_LADDER, Rect2i(28, y + 5, 9, 4), _fmt, "small")
 	_knob("WARMUP", "warmup", WARMUP_LADDER, Rect2i(38, y + 5, 9, 4), _fmt, "bar")
 	clip_switch = DeckSwitch.new("CLIP")
-	clip_switch.toggled.connect(func(on: bool) -> void: _act("clip on" if on else "clip off"))
+	clip_switch.toggled.connect(func(on: bool) -> void:
+		_touched.clip = true
+		_act("clip on" if on else "clip off"))
 	_add(clip_switch, Rect2i(47, y + 5, 7, 4))
 	var x := 2
 	for b: Array in [["main", "START", "enter", 9], ["pause", "PAUSE", "space", 9], ["eval", "EVAL", "e", 7],
@@ -668,7 +775,9 @@ func _build_deck() -> void:
 
 func _knob(name_: String, cmd: String, ladder: Array, cells: Rect2i, fmt: Callable, style: String) -> void:
 	var k := DeckKnob.new(name_, ladder, fmt, style)
-	k.changed.connect(func(i: int) -> void: _act("%s %s" % [cmd, str(ladder[i])]))
+	k.changed.connect(func(i: int) -> void:
+		_touched[cmd] = true
+		_act("%s %s" % [cmd, str(ladder[i])]))
 	knobs[cmd] = k
 	_add(k, cells)
 
@@ -694,18 +803,33 @@ func _sync_deck() -> void:
 	var shown := {"params": cfg.params, "data": cfg.dataset_tokens, "dedup": cfg.dedup,
 			"steps": planned_steps, "lr": cfg.lr, "wd": cfg.weight_decay, "dropout": cfg.dropout,
 			"warmup": cfg.warmup}
+	var open := cycle.unlocked()
 	for cmd: String in knobs:
 		knobs[cmd].show_value(float(shown[cmd]))
-		knobs[cmd].enabled = phase == Phase.SETUP or cmd not in ["params", "data", "dedup", "steps"]
+		knobs[cmd].visible = cmd in open
+		knobs[cmd].enabled = cmd in open and (phase == Phase.SETUP or cmd not in ["params", "data", "dedup", "steps"])
+	# A mission's own dataset is fixed: the DATA knob shows it, but can't change it.
+	knobs.data.enabled = knobs.data.enabled and cycle.mission_data().is_empty()
+	knobs.dedup.enabled = knobs.dedup.enabled and cycle.mix.is_empty()
 	clip_switch.on = cfg.clipping
+	clip_switch.visible = "clip" in open
+	clip_switch.enabled = clip_switch.visible
+	speed_lever.visible = "speed" in open
 	speed_lever.index = SPEEDS.find(speed)
-	buttons.main.label = {Phase.SETUP: "START", Phase.RUNNING: "STOP", Phase.ENDED: "AGAIN"}[phase]
+	buttons.main.label = {Phase.SETUP: "START", Phase.RUNNING: "STOP", Phase.ENDED: "NEXT"}[phase]
+	buttons.main.enabled = phase != Phase.SETUP or start_blocked() == ""
 	buttons.pause.label = "RESUME" if paused else "PAUSE"
 	for id in ["pause", "eval", "full", "save", "mark"]:
 		buttons[id].enabled = running
 	var focus := guide.focus(sim != null and sim.broken) if guide else ""
+	# What this mission just added blinks until it's been touched.
+	var fresh: Array = cycle.mission().get("unlocks", []) if cycle.run > 0 else []
 	for c: DeckControl in _deck_cells:
 		c.highlight = false
+	for id: String in fresh:
+		var c: DeckControl = clip_switch if id == "clip" else knobs.get(id)
+		if c and not _touched.has(id):
+			c.highlight = true
 	if focus == "lr" or focus == "speed":
 		(knobs.lr if focus == "lr" else speed_lever).highlight = true
 	elif buttons.has(focus):
@@ -727,10 +851,11 @@ func _ckpt_at(p: Vector2) -> int:
 	var c := ((p - cell_origin()) / cell).floor()
 	if int(c.y) != 3:
 		return -1
+	var hit := -1
 	for m: Array in _ckpt_markers():
 		if m[1] == int(c.x):
-			return m[0]
-	return -1
+			hit = m[0]  # markers sharing a cell: the latest, the one you most likely want
+	return hit
 
 
 func _render() -> void:
@@ -738,7 +863,8 @@ func _render() -> void:
 	_sync_deck()
 	var running := phase != Phase.SETUP
 	var cfg: Dictionary = sim.config if running else _setup
-	box(0, 0, LEFT_W, RUN_H, "single", "run · %s params" % _fmt(cfg.params), UiColors.DIM)
+	box(0, 0, LEFT_W, RUN_H, "single", "run %d of %d · %s · week %d" % [mini(cycle.run + 1, CycleState.RUNS),
+			CycleState.RUNS, cycle.mission().domain, cycle.week], UiColors.DIM)
 	var x := 2
 	var w := LEFT_W - 4
 	var step := sim.step if running else 0
@@ -793,8 +919,17 @@ const DECK_SECTIONS := [
 
 func _render_deck_frames() -> void:
 	var top := RUN_H - 1
-	for sec: Array in DECK_SECTIONS:
+	var open := cycle.unlocked()
+	for i in DECK_SECTIONS.size():
+		var sec: Array = DECK_SECTIONS[i]
+		var locked: bool = not SECTION_CONTROLS[i].any(func(id: String) -> bool: return id in open)
 		box(sec[0], top + sec[2], sec[1], 6, "single", sec[3], UiColors.DIM)
+		if locked:
+			put(sec[0] + (sec[1] - 6) / 2, top + sec[2] + 3, "locked", UiColors.DIM)
+	# The setup's title is its compute bill: what the planned run costs of this run's budget.
+	if phase == Phase.SETUP:
+		var bill := "setup · %s: %s / %s" % ["OVER" if over_budget() else "compute", _sci(setup_cost()), _sci(cycle.budget)]
+		put(2, top, " %s " % bill, UiColors.BRIGHT if over_budget() else UiColors.DIM)
 	# Where edges meet, the right junctions instead of corners.
 	for j: Array in [[0, 0, "├"], [37, 0, "┬"], [LEFT_W - 1, 0, "┤"], [0, 5, "├"], [18, 5, "┬"],
 			[37, 5, "┼"], [LEFT_W - 1, 5, "┤"], [18, 10, "┴"], [37, 10, "┴"]]:

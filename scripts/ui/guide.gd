@@ -83,11 +83,6 @@ func suggestion(broken: bool, now := INF) -> String:
 	return ""
 
 
-## True when the next run should be the small-data lesson ('again' after part one).
-func wants_small_data() -> bool:
-	return stage == "end"
-
-
 func focus(broken := false) -> String:
 	if broken:
 		return "ckpt"
@@ -102,6 +97,12 @@ func age(now: float) -> float:
 func shown(now: float, broken: bool) -> int:
 	var since := _anomaly_since if _anomaly_now and not broken else _since
 	return AsciiGrid.typed_chars(current_text(broken), now - since)
+
+
+## Straight to the second lesson (when to stop), for the small-data mission.
+func start_part_two(now: float) -> void:
+	_taught_mark = true
+	_go("small", "Small data: 50m tokens. The model will read it about six times; epoch, on the top line, counts them. Press START.", now)
 
 
 func on_command() -> void:
@@ -194,7 +195,7 @@ func _advance(screen: TrainingScreen, now: float) -> bool:
 		"end":
 			if screen.phase == TrainingScreen.Phase.SETUP:
 				if is_equal_approx(screen.setup_value("dataset_tokens"), SMALL_DATA):
-					_go("small", "Run two: a small dataset, 50m tokens. The model will read it about six times; epoch, on the top line, counts them. Press START.", now)
+					_go("small", "Small data: 50m tokens. The model will read it about six times; epoch, on the top line, counts them. Press START.", now)
 				else:
 					active = false
 				return true
@@ -255,5 +256,5 @@ func _start_probe(sim: TrainingSim, now: float) -> void:
 
 
 func _to_end(screen: TrainingScreen, now: float) -> bool:
-	_go("end", "Score %d: how close val got to the best possible, minus wasted compute. Next skill: knowing when to stop. Press AGAIN for a run on a small dataset." % screen.score().total, now)
+	_go("end", "Score %d: how close val got to the best possible, minus wasted compute. Press NEXT to see what the world makes of it. After that, a second skill: knowing when to stop." % screen.score().total, now)
 	return true

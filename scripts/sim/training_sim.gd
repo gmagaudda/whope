@@ -24,6 +24,13 @@ const SPIKE_K := 0.004
 const SPIKE_LEAD := 4
 ## Above this learning-rate ratio the loss explodes.
 const DIVERGE_R := 3.0
+## Early shock: in the first steps Adam's updates are oversized until its running averages
+## settle, and big models feel it most. The effective ratio is multiplied by
+## 1 + SHOCK·log10(N / SHOCK_FROM)·e^(−step/SHOCK_STEPS) above SHOCK_FROM parameters.
+## A 350m model starts at about 3× its lr: diverged in a few steps, unless warmup holds it.
+const SHOCK := 6.0
+const SHOCK_FROM := 1.5e8
+const SHOCK_STEPS := 400.0
 ## Relative standard deviation of an eval: a few batches, or the whole validation set.
 const QUICK_EVAL_NOISE := 0.04
 const FULL_EVAL_NOISE := 0.008
@@ -111,7 +118,8 @@ func epochs() -> float:
 
 ## Learning rate over its optimum, scaled down during warmup.
 func lr_ratio() -> float:
-	return config.lr / optimal_lr(config.params) * _warmup_ramp()
+	var shock := 1.0 + SHOCK * maxf(0.0, log(config.params / SHOCK_FROM) / log(10.0)) * exp(-step / SHOCK_STEPS)
+	return config.lr / optimal_lr(config.params) * _warmup_ramp() * shock
 
 
 ## What the curve would be with a perfect learning rate: the forecast shown before the run.

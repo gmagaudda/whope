@@ -31,8 +31,11 @@ const GLIDER := [
 ]
 
 var life: LifeGrid
-## Step of the planned run at which the anomaly starts.
-var anomaly_step := 0
+## Steps of the planned run at which anomalies start (one per run, more when uneasy).
+var anomaly_steps: Array[int] = []
+var anomaly_step: int:
+	get:
+		return anomaly_steps[0]
 ## Anomalies that appeared, and how many the player marked while they were there.
 var shown := 0
 var noticed := 0
@@ -47,11 +50,15 @@ var _glider_ended_at := -INF
 var _marked_this_one := false
 
 
-func _init(w: int, h: int, seed_value: int, planned_steps: int) -> void:
+func _init(w: int, h: int, seed_value: int, planned_steps: int, anomalies := 1) -> void:
 	life = LifeGrid.new(w, h, seed_value)
 	_rng.seed = seed_value
 	life.randomize_cells(0.15)
-	anomaly_step = roundi(planned_steps * _rng.randf_range(ANOMALY_WINDOW.x, ANOMALY_WINDOW.y))
+	# Spread over the window, one per equal slice of it, so they never overlap.
+	for i in anomalies:
+		var a := lerpf(ANOMALY_WINDOW.x, ANOMALY_WINDOW.y, float(i) / anomalies)
+		var b := lerpf(ANOMALY_WINDOW.x, ANOMALY_WINDOW.y, float(i + 1) / anomalies)
+		anomaly_steps.append(roundi(planned_steps * _rng.randf_range(a, lerpf(a, b, 0.6))))
 	for i in 3:
 		_blink_spots.append(Vector2i(_rng.randi_range(2, int(w * NO_DATA_FROM) - 4), _rng.randi_range(2, h - 3)))
 
@@ -80,7 +87,7 @@ func tick(sim: TrainingSim, now: float) -> void:
 		for spot in _blink_spots:
 			life.stamp(BLINKER, spot.x, spot.y)
 
-	if _glider_age < 0 and shown == 0 and sim.step >= anomaly_step:
+	if _glider_age < 0 and shown < anomaly_steps.size() and sim.step >= anomaly_steps[shown]:
 		_glider_age = 0
 		_glider_pos = Vector2i(life.width - 4, 1)
 		shown += 1

@@ -124,6 +124,18 @@ func _initialize() -> void:
 	failures += _check(stopper.score(0, plan).total > stayer.score(0, plan).total + 100,
 			"stopping when val turns beats running on (%d vs %d)" % [stopper.score(0, plan).total, stayer.score(0, plan).total])
 
+	# Early shock: a big model blows up in its first steps unless warmup holds it back.
+	var big := 3.5e8
+	var cold := TrainingSim.new({"params": big, "lr": TrainingSim.optimal_lr(big)}, 3)
+	cold.step_forward(300)
+	failures += _check(cold.broken or cold.diverging, "350m without warmup diverges at the start")
+	var warm := TrainingSim.new({"params": big, "lr": TrainingSim.optimal_lr(big), "warmup": 500}, 3)
+	warm.step_forward(1500)
+	failures += _check(not warm.broken and warm.val_loss < 6.0, "with 500 steps of warmup it learns (%.2f)" % warm.val_loss)
+	var small_cold := TrainingSim.new({"lr": TrainingSim.optimal_lr(1.24e8)}, 3)
+	small_cold.step_forward(300)
+	failures += _check(not small_cold.diverging and not small_cold.broken, "GPT-2 small doesn't need it")
+
 	print("test_training_sim: %s" % ("OK" if failures == 0 else "%d FAILED" % failures))
 	quit(1 if failures else 0)
 

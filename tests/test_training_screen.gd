@@ -19,6 +19,7 @@ func _initialize() -> void:
 	t.run_command("dropout 1.5")
 	failures += _check(_said(t, "below 1"), "dropout must stay below 1")
 	t.run_command("steps 2000")
+	t.run_command("warmup 1000")  # a 350m model diverges in its first steps without it
 	t.run_command("start")
 	failures += _check(t.phase == TrainingScreen.Phase.RUNNING, "start runs")
 	t.run_command("params 1b")
@@ -50,7 +51,7 @@ func _initialize() -> void:
 	failures += _check(t.phase == TrainingScreen.Phase.ENDED, "the run ends at the planned step")
 	failures += _check(_said(t, "score"), "and shows a score")
 	t.run_command("again")
-	failures += _check(t.phase == TrainingScreen.Phase.SETUP and is_equal_approx(t._setup.params, 3.5e8), "again keeps the setup")
+	failures += _check(t.phase == TrainingScreen.Phase.SETUP and is_equal_approx(t._setup.params, 1.24e8), "again keeps the setup, within the mission's model sizes")
 
 	var off_start := true
 	for i in 50:
@@ -132,6 +133,7 @@ func _initialize() -> void:
 			stages[g.guide.stage] = true
 			if g.guide.stage == "end" and g.phase == TrainingScreen.Phase.ENDED and not part_two:
 				part_two = true
+				g.cycle.run = 3  # straight to the small-data mission, where the second lesson lives
 				g.run_command("again")
 				continue
 			var broken := g.sim != null and g.sim.broken
@@ -192,6 +194,7 @@ func _initialize() -> void:
 	failures += _check(is_equal_approx(d._setup.lr, lr1), "a trackpad swipe moves it one click, not thirty")
 	d.knobs.steps.turn(-1)
 	failures += _check(d.planned_steps == 4000, "STEPS knob sets the plan (%d)" % d.planned_steps)
+	d.run_command("lr %s" % str(TrainingSim.optimal_lr(d._setup.params)))  # a calm run, so it can't die mid-test
 	d.buttons.main.press()
 	failures += _check(d.phase == TrainingScreen.Phase.RUNNING, "START starts")
 	await process_frame
@@ -199,7 +202,7 @@ func _initialize() -> void:
 	d.speed_lever.pull(2)
 	failures += _check(d.speed == 4, "SPEED lever at 4x")
 	d.clip_switch.flip()
-	failures += _check(d.sim.config.clipping, "CLIP switch")
+	failures += _check(not d.clip_switch.visible and not d.sim.config.clipping, "CLIP isn't on the console in the first mission")
 	d.advance(10.0)
 	d.buttons.save.press()
 	var at := d.sim.step
@@ -214,7 +217,26 @@ func _initialize() -> void:
 	d.buttons.main.press()
 	failures += _check(d.phase == TrainingScreen.Phase.ENDED and d.buttons.main.label == "STOP", "STOP ends (label updates next frame)")
 	await process_frame
-	failures += _check(d.buttons.main.label == "AGAIN", "then reads AGAIN")
+	failures += _check(d.buttons.main.label == "NEXT", "then reads NEXT")
+	# The cycle: NEXT opens the report, a decision, the world answers, the next run is set up.
+	failures += _check(d.cycle.week > 0 and not d.cycle.pending.is_empty(), "the run took weeks and waits for a decision")
+	d.buttons.main.press()
+	await process_frame
+	failures += _check(d.report != null and d.phase == TrainingScreen.Phase.ENDED, "NEXT opens the report")
+	d.report.decide(false)
+	failures += _check(d.report.stage == ReportScreen.Stage.WORLD and d.cycle.run == 1, "holding back is a decision")
+	d.report._next()
+	failures += _check(d.report.stage == ReportScreen.Stage.BRIEF, "then the next mission's briefing")
+	d.report._next()
+	failures += _check(d.report == null and d.phase == TrainingScreen.Phase.SETUP, "then the next run's setup")
+	failures += _check(d.cycle.mission().id == "grid" and d._setup.params >= 3.5e8, "the grid mission, with its bigger model")
+	await process_frame  # the setup knobs unlock on the next frame
+	d.knobs.params.turn(5)
+	d.knobs.steps.turn(5)
+	await process_frame
+	failures += _check(d.over_budget() and not d.buttons.main.enabled, "a run past the budget can't start")
+	d.run_command("start")
+	failures += _check(d.phase == TrainingScreen.Phase.SETUP and _said(d, "over the compute budget"), "and says why")
 	d.queue_free()
 
 	print("test_training_screen: %s" % ("OK" if failures == 0 else "%d FAILED" % failures))

@@ -20,6 +20,9 @@ const SWEEP := deg_to_rad(135.0)
 
 var values: Array = []
 var index := 0
+## The part of the ladder it may turn through (a mission can narrow it); hi -1 is the top.
+var lo := 0
+var hi := -1
 ## Turns a ladder value into the text under the dial.
 var format := func(v: Variant) -> String: return str(v)
 var _wheel := 0.0
@@ -59,7 +62,7 @@ static func _dist(a: float, b: float) -> float:
 
 ## Turns the knob by `clicks` and reports it, as a hand would.
 func turn(clicks: int) -> void:
-	var to := clampi(index + clicks, 0, values.size() - 1)
+	var to := clampi(index + clicks, lo, values.size() - 1 if hi < 0 else hi)
 	if to != index and enabled:
 		index = to
 		queue_redraw()
@@ -121,8 +124,8 @@ func _draw() -> void:
 	if _side != 0 and enabled:
 		var c2 := cell()
 		var y := c2.y * 2.0 - c2.y / 2.0 + AsciiGrid.FONT.get_ascent(AsciiGrid.FONT_SIZE)
-		var at_min := index == 0 and _side < 0
-		var at_max := index == values.size() - 1 and _side > 0
+		var at_min := index <= lo and _side < 0
+		var at_max := index >= (values.size() - 1 if hi < 0 else hi) and _side > 0
 		draw_string(AsciiGrid.FONT, Vector2(0.0 if _side < 0 else size.x - c2.x, y), "←" if _side < 0 else "→",
 				HORIZONTAL_ALIGNMENT_LEFT, -1, AsciiGrid.FONT_SIZE, UiColors.DIM if at_min or at_max else UiColors.BRIGHT)
 
