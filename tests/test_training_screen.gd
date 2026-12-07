@@ -223,8 +223,9 @@ func _initialize() -> void:
 	d.buttons.main.press()
 	await process_frame
 	failures += _check(d.report != null and d.phase == TrainingScreen.Phase.ENDED, "NEXT opens the report")
+	d.cycle.retried = true  # its one retry already spent: holding back drops the job
 	d.report.decide(false)
-	failures += _check(d.report.stage == ReportScreen.Stage.WORLD and d.cycle.run == 1, "holding back is a decision")
+	failures += _check(d.report.stage == ReportScreen.Stage.WORLD and d.cycle.run == 1, "dropping the job is a decision")
 	d.report._next()
 	failures += _check(d.report.stage == ReportScreen.Stage.BRIEF, "then the next mission's briefing")
 	d.report._next()

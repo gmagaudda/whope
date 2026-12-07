@@ -49,6 +49,11 @@ func _initialize() -> void:
 	var w1 := c.week
 	c.decide(false)
 	failures += _check(c.week == w1 + CycleState.HOLD_WEEKS and w1 > w0, "holding back costs weeks")
+	failures += _check(c.mission().id == "crops" and not c.act_over() and not c.can_retry(), "holding back trains the same mission again, once")
+	c.record_run(good)
+	var w2 := c.week
+	c.decide(false)
+	failures += _check(c.week == w2 and c.act_over() and c.can_retry(), "the second hold drops the job, without the wait")
 	failures += _check(c.act_over() and c.released.size() == 3, "act 1 is four runs")
 
 	var dead := good.duplicate()

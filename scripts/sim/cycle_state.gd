@@ -56,7 +56,8 @@ const WARMING := 0.030
 const THRESHOLD := 2.0
 ## Act-1 models help only at the margins: a perfect one cuts warming by this much.
 const MITIGATION_PER_RELEASE := 0.06
-## Holding a model back to do better costs this many weeks before the next run starts.
+## Holding a model back to train it again costs this many weeks. Once per mission: the
+## second time, holding means dropping the job.
 const HOLD_WEEKS := 3
 ## Below this dedup, duplicated text gets learned by heart even in one pass.
 const DIRTY_DEDUP := 0.6
@@ -89,6 +90,8 @@ var dataset := ""
 var mix := {}
 ## The last run, waiting for a decision: see record_run().
 var pending := {}
+## The current mission was already held back and trained again: no third try.
+var retried := false
 var headlines: PackedStringArray = []
 
 var _rng := RandomNumberGenerator.new()
@@ -191,7 +194,14 @@ func release_outcome() -> String:
 	return " ".join(parts)
 
 
-## The player's call on the pending run. Returns the headlines the world answers with.
+## Whether holding back now means training this mission again (else: dropping the job).
+func can_retry() -> bool:
+	return not retried
+
+
+## The player's call on the pending run: release it, or hold it back. Holding back the first
+## time means training the same mission again, weeks later; the second time, giving it up.
+## Returns the headlines the world answers with.
 func decide(release: bool) -> PackedStringArray:
 	assert(not pending.is_empty(), "no run to decide on")
 	headlines = []
@@ -212,12 +222,18 @@ func decide(release: bool) -> PackedStringArray:
 			known_risk += 10.0
 			headlines.append("users find your model repeating its training text word for word")
 		hidden_risk += pending.unmarked + (1 if dataset == "archive" and m.id == "batteries" else 0)
-	else:
+	elif not release and can_retry():
+		retried = true
 		_pass_weeks(HOLD_WEEKS)
-		headlines.append("a rival lab ships a %s model first" % m.domain)
+		headlines.append("a rival lab says its %s model is \"weeks away\"" % m.domain)
 		headlines.append("investors: \"three more weeks for what?\"")
+		pending = {}
+		return headlines
+	elif not release:
+		headlines.append("you give up the %s job. a rival lab ships its model instead" % m.domain)
 	known_risk = minf(100.0, known_risk)
 	run += 1
+	retried = false
 	pending = {}
 	return headlines
 

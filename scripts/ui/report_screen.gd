@@ -16,6 +16,10 @@ var _released := false
 var _since := 0.0
 var _time := 0.0
 var _buttons := {}
+## The run being reported (1-based), fixed before the decision moves the cycle on.
+var _run_no := 0
+## The decision was to train this mission again.
+var _retrying := false
 
 
 func _init(screen_: TrainingScreen) -> void:
@@ -24,6 +28,7 @@ func _init(screen_: TrainingScreen) -> void:
 	_cycle = screen.cycle
 	_run = _cycle.pending
 	_years_before = _cycle.years_left()
+	_run_no = _cycle.run + 1
 	stage = Stage.BRIEF if _run.is_empty() else Stage.DECIDE
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
@@ -60,6 +65,7 @@ func decide(release: bool) -> void:
 	if stage != Stage.DECIDE:
 		return
 	_released = release and _run.capability > 0.0
+	_retrying = not release and _cycle.can_retry()
 	_cycle.decide(release)
 	stage = Stage.WORLD
 	_since = _time
@@ -108,11 +114,12 @@ func _process(delta: float) -> void:
 	_buttons.release.visible = deciding
 	_buttons.hold.visible = deciding
 	_buttons.release.enabled = deciding and _run.capability > 0.0
+	_buttons.hold.label = "TRAIN AGAIN" if _cycle.can_retry() else "DROP JOB"
 	var choosing := stage == Stage.BRIEF and _cycle.needs_choice()
 	_buttons.archive.visible = choosing
 	_buttons.curated.visible = choosing
 	_buttons.next.visible = not deciding and not choosing
-	_buttons.next.label = {Stage.WORLD: "SUMMARY" if _cycle.act_over() else "NEXT MISSION",
+	_buttons.next.label = {Stage.WORLD: "SUMMARY" if _cycle.act_over() else "TRY AGAIN" if _retrying else "NEXT MISSION",
 			Stage.BRIEF: "TO THE CONSOLE", Stage.SUMMARY: "NEW CYCLE"}.get(stage, "")
 	for b: DeckButton in _buttons.values():
 		b.queue_redraw()
@@ -128,8 +135,7 @@ func _render() -> void:
 		_render_brief()
 		_render_clocks(2, rows - 6)
 		return
-	var run_no: int = _cycle.run + (1 if stage == Stage.DECIDE else 0)
-	box(0, 0, cols, rows, "single", "report · run %d of %d · week %d" % [run_no, CycleState.RUNS, _cycle.week], UiColors.DIM)
+	box(0, 0, cols, rows, "single", "report · run %d of %d · week %d" % [_run_no, CycleState.RUNS, _cycle.week], UiColors.DIM)
 	_render_evaluation(2, 2)
 	if stage == Stage.DECIDE:
 		_render_decision(50, 2)
@@ -170,8 +176,9 @@ func _render_decision(x: int, y: int) -> void:
 	put(x, y, "DECISION", UiColors.BRIGHT)
 	var w := cols - x - 3
 	var row := y + 2
-	for t in ["release: " + _cycle.release_outcome(),
-			"hold: nothing ships. the next run starts %d weeks later, and a rival may ship first." % CycleState.HOLD_WEEKS]:
+	var hold := "train again: nothing ships yet. back to the same job, %d weeks later, while the climate warms and a rival catches up. one try only." % CycleState.HOLD_WEEKS \
+			if _cycle.can_retry() else "drop the job: nothing ships, and a rival takes it. no more tries left."
+	for t in ["release: " + _cycle.release_outcome(), hold]:
 		for line in wrap_words(t, w):
 			put(x, row, line, UiColors.FG)
 			row += 1
