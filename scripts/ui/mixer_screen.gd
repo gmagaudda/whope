@@ -5,18 +5,6 @@ extends AsciiGrid
 ## once. Hovering anything says what it is. TRAIN takes the mix to the training console;
 ## after the report, the console sends the player back here for the next run.
 
-## What each source teaches: language, math, code, facts, safety, reasoning (0..1).
-const TEACH := {
-	"web": [0.9, 0.2, 0.2, 0.6, 0.2, 0.3],
-	"code": [0.2, 0.5, 1.0, 0.2, 0.4, 0.7],
-	"papers": [0.4, 0.8, 0.3, 0.9, 0.5, 0.7],
-	"books": [0.9, 0.2, 0.0, 0.6, 0.6, 0.5],
-	"chats": [0.8, 0.1, 0.1, 0.3, 0.7, 0.3],
-	"synthetic": [0.5, 0.6, 0.5, 0.3, 0.6, 0.5],
-}
-## Tokens each source has at full fader. The best sources are the scarcest: a mix of only
-## those is read too many times and learned by heart.
-const SUPPLY := {"web": 5e8, "code": 1e8, "papers": 3e7, "books": 5e7, "chats": 1e8, "synthetic": 2e8}
 const INFO := {
 	"web": "WEB PAGES: lots of everyday language, plenty of facts. Some of it is rude or wrong.",
 	"code": "CODE: teaches code, and a surprising amount of step-by-step reasoning.",
@@ -25,11 +13,14 @@ const INFO := {
 	"chats": "CHATS: how people talk to each other. Polite, but shallow.",
 	"synthetic": "SYNTHETIC: text written by older models. Cheap and endless; too much and the model copies their quirks.",
 }
-const SKILLS := ["language", "math", "code", "facts", "safety", "reasoning"]
+const SKILLS := DataMix.SKILLS
 const DEFAULT_HINT := "Raise the sources that teach what they want. Make your shape cover the bright outline, then press TRAIN."
 ## Without the copies filter, half the text is repeats.
 const DEDUP_FILTERED := 0.9
 const DEDUP_RAW := 0.5
+
+## The last mix sent to training, so the next run (or a retry) starts from it.
+static var saved := {}
 
 var faders := {}
 var filters := {"copies": true, "toxic": false}
@@ -66,9 +57,12 @@ func _ready() -> void:
 	super()
 	focus_mode = Control.FOCUS_ALL
 	UiColors.phosphor = UiColors.PHOSPHOR.amber
+	if saved.has("filters"):
+		filters = saved.filters.duplicate()
 	var i := 0
-	for s: String in TEACH:
-		var f := DeckFader.new(s, UiColors.FG, 5 if s in ["web", "books"] else 2)
+	for s: String in DataMix.TEACH:
+		var start: int = saved.levels[s] if saved.has("levels") else (5 if s in ["web", "books"] else 2)
+		var f := DeckFader.new(s, UiColors.FG, start)
 		f.changed.connect(func(_l: int) -> void: queue_redraw())
 		f.mouse_entered.connect(func() -> void: _hint = INFO[s])
 		f.mouse_exited.connect(func() -> void: _hint = DEFAULT_HINT)
@@ -90,30 +84,22 @@ func _layout() -> void:
 	_train.place(self, cols - 17, rows - 4, 15, 3)
 
 
-## The shape of skills this mix would give: the faders' average of what each source teaches.
-func profile() -> Array:
-	var out := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-	var total := 0.0
+## The faders' levels, by source.
+func levels() -> Dictionary:
+	var out := {}
 	for s: String in faders:
-		var lv: float = faders[s].level
-		total += lv
-		for k in 6:
-			out[k] += lv * TEACH[s][k]
-	if total > 0.0:
-		for k in 6:
-			out[k] /= total
-	if filters.toxic:
-		out[4] = minf(1.0, out[4] + 0.1)
+		out[s] = faders[s].level
 	return out
 
 
-## How close the shape is to the one asked for, 0..100.
+## The shape of skills the mixer estimates for this mix (its sources' flaws unseen).
+func profile() -> Array:
+	return DataMix.estimate(levels(), filters)
+
+
+## How close the estimated shape is to the one asked for, 0..100.
 func match_pct() -> int:
-	var p := profile()
-	var diff := 0.0
-	for k in 6:
-		diff += absf(p[k] - request().want[k])
-	return clampi(roundi(100.0 * (1.0 - diff / 6.0 * 3.0)), 0, 100)
+	return DataMix.match_pct(profile(), request().want)
 
 
 ## Hands the mix to the training console: its tokens, how clean it is, how well it fits.
@@ -121,16 +107,15 @@ func train() -> void:
 	if tokens() <= 0.0:
 		_hint = "The mix is empty: raise at least one fader."
 		return
-	cycle().mix = {"tokens": tokens(), "dedup": DEDUP_FILTERED if filters.copies else DEDUP_RAW, "match": match_pct()}
+	saved = {"levels": levels(), "filters": filters.duplicate()}
+	cycle().mix = {"tokens": tokens(), "dedup": DEDUP_FILTERED if filters.copies else DEDUP_RAW, "match": match_pct(),
+			"levels": levels(), "filters": filters.duplicate()}
 	if get_tree().current_scene == self:
 		get_tree().change_scene_to_file.call_deferred("res://scenes/training.tscn")
 
 
 func tokens() -> float:
-	var t := 0.0
-	for s: String in faders:
-		t += SUPPLY[s] * faders[s].level / DeckFader.STEPS
-	return t * (0.8 if filters.copies else 1.0) * (0.9 if filters.toxic else 1.0)
+	return DataMix.tokens(levels(), filters)
 
 
 func _process(delta: float) -> void:
@@ -165,7 +150,8 @@ func _gui_input(event: InputEvent) -> void:
 		elif c.y == 18 and c.x >= 27 and c.x < 49:
 			_hint = "REMOVE TOXIC: drops rude and hateful text. A little safer, fewer tokens."
 		elif c.x > 53 and c.y > 4 and c.y < 20:
-			_hint = "Each corner is a skill. Bright outline: what they asked for. Filled shape: what your mix would teach."
+			_hint = "Each corner is a skill. Bright outline: what they asked for. Filled: what the mixer estimates your mix will teach." \
+					+ (" Dim dots: what last run's model really learned." if not cycle().last_measured.is_empty() else "")
 		elif _hint.begins_with("REMOVE") or _hint.begins_with("Each corner"):
 			_hint = DEFAULT_HINT
 	var mb := event as InputEventMouseButton
@@ -222,9 +208,12 @@ func _render() -> void:
 		var name_: String = SKILLS[k]
 		put(71 + roundi(cos(a) * 12.5) - name_.length() / 2, 12 + roundi(sin(a) * 6.3), name_, UiColors.FG)
 	put(54, 19, "━━", UiColors.BRIGHT)
-	put(57, 19, "asked for", UiColors.DIM)
-	put(68, 19, "▒▒", UiColors.FG)
-	put(71, 19, "your mix", UiColors.DIM)
+	put(57, 19, "asked", UiColors.DIM)
+	put(64, 19, "▒▒", UiColors.FG)
+	put(67, 19, "your mix", UiColors.DIM)
+	if not c.last_measured.is_empty():
+		put(77, 19, "··", UiColors.DIM)
+		put(80, 19, "last run", UiColors.DIM)
 	# The model, as a creature, cheering when the shape fits.
 	var fr := _creature.frame("celebrate" if m >= CycleState.MATCH_GOAL else "idle", _t)
 	image(54, 5, ImageTexture.create_from_image(fr.image), 2)
@@ -248,35 +237,17 @@ func _draw() -> void:
 	super()
 	var centre := cell_origin() + Vector2(71.5, 12.5) * cell
 	var r := cell.y * 5.2
-	var corner := func(k: int, v: float) -> Vector2:
-		var a := TAU * k / SKILLS.size() - PI / 2.0
-		return (centre + Vector2(cos(a), sin(a)) * r * v).round()
-	var ring_c := UiColors.DIM.darkened(0.45)
-	for ring in [0.25, 0.5, 0.75, 1.0]:
-		var pts := PackedVector2Array()
-		for k in SKILLS.size() + 1:
-			pts.append(corner.call(k % SKILLS.size(), ring))
-		draw_polyline(pts, ring_c, 1.0)
-	for k in SKILLS.size():
-		draw_line(centre, corner.call(k, 1.0), ring_c, 1.0)
+	# On a retry, last run's measured shape, dim: where the estimate was wrong, a source lies.
+	var shapes := []
+	if not cycle().last_measured.is_empty():
+		shapes.append([cycle().last_measured, UiColors.DIM, 2.0, 0.0, true])
+	shapes.append([_shown, UiColors.FG, 2.0, 0.35, false])
+	shapes.append([request().want, UiColors.BRIGHT, 3.0, 0.0, true])
+	draw_radar(centre, r, SKILLS.size(), shapes)
 	# The sweep: a beam turning round the radar, its trail fading behind it.
 	for j in 8:
 		var a := _t * 1.6 - j * 0.06
 		draw_line(centre, centre + Vector2(cos(a), sin(a)) * r, Color(UiColors.FG, 0.35 * (1.0 - j / 8.0)), 2.0)
-	var p := _shown
-	var mine := PackedVector2Array()
-	var want := PackedVector2Array()
-	for k in SKILLS.size():
-		mine.append(corner.call(k, p[k]))
-		want.append(corner.call(k, request().want[k]))
-	var mc := UiColors.FG
-	draw_colored_polygon(mine, Color(mc, 0.35))
-	mine.append(mine[0])
-	draw_polyline(mine, mc, 2.0)
-	want.append(want[0])
-	draw_polyline(want, UiColors.BRIGHT, 3.0)
-	for q in want:
-		draw_rect(Rect2(q - Vector2(3, 3), Vector2(6, 6)), UiColors.BRIGHT)
 	_draw_meters()
 
 

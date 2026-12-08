@@ -5,7 +5,15 @@ extends AsciiGrid
 ## next mission's briefing. After the last run of the act, the act's summary, with what
 ## went unseen. Before the first run, just the first briefing.
 
-enum Stage { BRIEF, DECIDE, WORLD, SUMMARY }
+enum Stage { BRIEF, EVAL, DECIDE, WORLD, SUMMARY }
+## The eval battery: one test per skill of DataMix.SKILLS, run one after the other.
+const TESTS := ["reading and writing", "unit arithmetic", "spreadsheet formulas", "fact recall",
+		"refusing harm", "multi-step problems"]
+## Seconds between two tests starting, and for one bar to fill.
+const TEST_GAP := 0.5
+const TEST_FILL := 0.4
+## A skill passes within this of what was asked.
+const TEST_TOLERANCE := 0.12
 
 var screen: TrainingScreen
 var stage := Stage.DECIDE
@@ -29,7 +37,7 @@ func _init(screen_: TrainingScreen) -> void:
 	_run = _cycle.pending
 	_years_before = _cycle.years_left()
 	_run_no = _cycle.run + 1
-	stage = Stage.BRIEF if _run.is_empty() else Stage.DECIDE
+	stage = Stage.BRIEF if _run.is_empty() else Stage.EVAL if _run.has("measured") else Stage.DECIDE
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	focus_mode = Control.FOCUS_ALL
@@ -73,6 +81,9 @@ func decide(release: bool) -> void:
 
 func _next() -> void:
 	match stage:
+		Stage.EVAL:
+			stage = Stage.DECIDE
+			_since = _time
 		Stage.WORLD:
 			stage = Stage.SUMMARY if _cycle.act_over() else Stage.BRIEF
 			_since = _time
@@ -120,7 +131,8 @@ func _process(delta: float) -> void:
 	_buttons.curated.visible = choosing
 	_buttons.next.visible = not deciding and not choosing
 	_buttons.next.label = {Stage.WORLD: "SUMMARY" if _cycle.act_over() else "TRY AGAIN" if _retrying else "NEXT MISSION",
-			Stage.BRIEF: "TO THE CONSOLE", Stage.SUMMARY: "NEW CYCLE"}.get(stage, "")
+			Stage.BRIEF: "TO THE CONSOLE", Stage.SUMMARY: "NEW CYCLE", Stage.EVAL: "TO THE DECISION"}.get(stage, "")
+	queue_redraw()
 	for b: DeckButton in _buttons.values():
 		b.queue_redraw()
 	_render()
@@ -136,12 +148,98 @@ func _render() -> void:
 		_render_clocks(2, rows - 6)
 		return
 	box(0, 0, cols, rows, "single", "report · run %d of %d · week %d" % [_run_no, CycleState.RUNS, _cycle.week], UiColors.DIM)
+	if stage == Stage.EVAL:
+		_render_battery()
+		return
 	_render_evaluation(2, 2)
 	if stage == Stage.DECIDE:
 		_render_decision(50, 2)
 	else:
 		_render_world(50, 2)
 	_render_clocks(2, rows - 6)
+
+
+## How far test k has run, 0..1.
+func _test_fill(k: int) -> float:
+	return clampf((_time - _since - k * TEST_GAP) / TEST_FILL, 0.0, 1.0)
+
+
+## The eval battery: each skill tested in turn against what was asked, then what it says.
+func _render_battery() -> void:
+	var want: Array = _cycle.mission().request.want
+	var got: Array = _run.measured
+	put(2, 2, "EVAL BATTERY", UiColors.BRIGHT)
+	put(32, 2, "got   asked", UiColors.DIM)
+	for k in 6:
+		var a := TAU * k / 6.0 - PI / 2.0
+		var name_: String = DataMix.SKILLS[k]
+		put(72 + roundi(cos(a) * 14.0) - name_.length() / 2, 11 + roundi(sin(a) * 7.0), name_, UiColors.FG)
+	put(54, 19, "━━", UiColors.BRIGHT)
+	put(57, 19, "asked", UiColors.DIM)
+	put(64, 19, "▒▒", UiColors.FG)
+	put(67, 19, "measured", UiColors.DIM)
+	put(77, 19, "──", UiColors.DIM)
+	put(80, 19, "estimate", UiColors.DIM)
+	var row := 4
+	for k in TESTS.size():
+		var f := _test_fill(k)
+		var started := _time - _since >= k * TEST_GAP
+		put(2, row, TESTS[k], UiColors.FG if started else UiColors.DIM)
+		var bar := roundi(got[k] * f * 7.0)
+		put(24, row, "━".repeat(bar), UiColors.FG)
+		put(24 + bar, row, "─".repeat(7 - bar), UiColors.DIM)
+		if started:
+			put(32, row, "%.2f" % (got[k] * f), UiColors.FG)
+		put(38, row, "%.2f" % want[k], UiColors.DIM)
+		if f >= 1.0:
+			var d: float = got[k] - want[k]
+			var verdict := "PASS" if absf(d) <= TEST_TOLERANCE else "LOW" if d < 0.0 else "HIGH"
+			put(44, row, verdict, UiColors.BRIGHT if verdict == "PASS" else UiColors.FG)
+		row += 1
+	if _test_fill(TESTS.size() - 1) < 1.0:
+		if fmod(_time, 0.5) < 0.25:
+			put(2, row + 1, "running…", UiColors.DIM)
+		return
+	row += 1
+	var est := DataMix.match_pct(_run.estimate, want)
+	put(2, row, "fit %d%%   the mixer estimated %d%%" % [_run.match, est], UiColors.BRIGHT if _run.match >= CycleState.MATCH_GOAL else UiColors.FG)
+	put(2, row + 1, "trained to %d%% of what its data allows" % roundi(_run.quality * 100.0), UiColors.DIM)
+	row += 3
+	# Skills that came out lower than the mixer promised, beyond what the training explains:
+	# a source hides something. The player has to work out which.
+	var short := PackedStringArray()
+	for k in 6:
+		if got[k] < _run.estimate[k] * _run.quality - 0.08:
+			short.append(DataMix.SKILLS[k])
+	var notes := PackedStringArray()
+	if short.is_empty():
+		notes.append("every skill came out as the mixer estimated.")
+	else:
+		notes.append("%s came out lower than the mixer estimated, more than training explains. one of your sources isn't what it says." % ", ".join(short))
+		if _cycle.can_retry():
+			notes.append("train again, and the mixer will show this run's shape next to its estimate.")
+	for n in notes:
+		for line in wrap_words(n, 46):
+			put(2, row, line, UiColors.FG)
+			row += 1
+		row += 1
+
+
+func _draw() -> void:
+	super()
+	if stage != Stage.EVAL:
+		return
+	var grow := []
+	for k in 6:
+		grow.append(_run.measured[k] * _test_fill(k))
+	var est := []
+	for k in 6:
+		est.append(_run.estimate[k] * _run.quality)
+	var centre := cell_origin() + Vector2(72.5, 11.5) * cell
+	draw_radar(centre, cell.y * 5.6, 6, [
+		[est, UiColors.DIM, 1.0, 0.0, false],
+		[grow, UiColors.FG, 2.0, 0.35, false],
+		[_cycle.mission().request.want, UiColors.BRIGHT, 3.0, 0.0, true]])
 
 
 func _render_evaluation(x: int, y: int) -> void:

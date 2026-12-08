@@ -320,3 +320,32 @@ func _draw() -> void:
 	for im in _images:
 		var tex: Texture2D = im.tex
 		draw_texture_rect(tex, Rect2(im.pos * cell, tex.get_size() * im.scale), false)
+
+
+## A radar in pixels (call from _draw): rings and spokes, then each shape in order as
+## [values 0..1 per axis, colour, line width, fill alpha (0: none), corner dots].
+## Axis 0 points up, the rest go round clockwise.
+func draw_radar(centre: Vector2, r: float, axes: int, shapes: Array) -> void:
+	var corner := func(k: int, v: float) -> Vector2:
+		var a := TAU * k / axes - PI / 2.0
+		return (centre + Vector2(cos(a), sin(a)) * r * v).round()
+	var ring_c := UiColors.DIM.darkened(0.45)
+	for ring in [0.25, 0.5, 0.75, 1.0]:
+		var pts := PackedVector2Array()
+		for k in axes + 1:
+			pts.append(corner.call(k % axes, ring))
+		draw_polyline(pts, ring_c, 1.0)
+	for k in axes:
+		draw_line(centre, corner.call(k, 1.0), ring_c, 1.0)
+	for shape: Array in shapes:
+		var pts := PackedVector2Array()
+		for k in axes:
+			pts.append(corner.call(k, shape[0][k]))
+		if shape[3] > 0.0:
+			draw_colored_polygon(pts, Color(shape[1], shape[3]))
+		pts.append(pts[0])
+		draw_polyline(pts, shape[1], shape[2])
+		if shape[4]:
+			for k in axes:
+				draw_rect(Rect2(pts[k] - Vector2(3, 3), Vector2(6, 6)), shape[1])
+

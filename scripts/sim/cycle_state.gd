@@ -88,6 +88,11 @@ var dataset := ""
 ## The data built on the mixer for this run, or {}: tokens, dedup, and match (0..100), how
 ## well the shape of skills it teaches fits the request. Overrides the mission's data.
 var mix := {}
+## Hidden flaws of this mission's sources (DataMix.draw_flaws): drawn when a mission starts,
+## the same on a retry, so a second try can fix what the first one showed.
+var flaws := {}
+## What the eval measured on this mission's last run, [] before: the mixer shows it on a retry.
+var last_measured: Array = []
 ## The last run, waiting for a decision: see record_run().
 var pending := {}
 ## The current mission was already held back and trained again: no third try.
@@ -99,6 +104,7 @@ var _rng := RandomNumberGenerator.new()
 
 func _init(seed_value := 0) -> void:
 	_rng.seed = seed_value
+	flaws = DataMix.draw_flaws(_rng)
 
 
 ## The mission of the run being prepared (the last one once the act is over).
@@ -160,11 +166,19 @@ func record_run(result: Dictionary) -> void:
 	pending.capability = capability(result.val_loss)
 	if pending.capability > 0.0 and mission().get("data", null) is String and dataset != "":
 		pending.capability = minf(1.0, pending.capability + DATASETS[dataset][3])
-	# Memorising: past 4.5 epochs it has learned pages by heart, and duplicated text sooner.
-	# A mix that teaches the wrong skills makes a model that is less use for this job.
-	if not mix.is_empty():
+	# The eval battery: what the model really learned from the mix, flaws included.
+	if mix.has("levels"):
+		pending.quality = DataMix.quality(result.val_loss, result.best_possible)
+		pending.estimate = DataMix.estimate(mix.levels, mix.filters)
+		pending.measured = DataMix.measure(mix.levels, mix.filters, flaws, pending.quality, _rng)
+		pending.match = DataMix.match_pct(pending.measured, mission().request.want)
+		last_measured = pending.measured
+	elif not mix.is_empty():
 		pending.match = mix.match
-		pending.capability *= mix.match / 100.0
+	# A model with the wrong skills is less use for this job.
+	if pending.has("match"):
+		pending.capability *= pending.match / 100.0
+	# Memorising: past 4.5 epochs it has learned pages by heart, and duplicated text sooner.
 	pending.memorised = result.epochs > TrainingSim.MEMORISE_AFTER + 0.5 or result.get("dedup", 1.0) < DIRTY_DEDUP
 	pending.unmarked = maxi(0, result.anomalies_shown - result.anomalies_marked)
 	var m := mission()
@@ -235,6 +249,8 @@ func decide(release: bool) -> PackedStringArray:
 	run += 1
 	retried = false
 	pending = {}
+	flaws = DataMix.draw_flaws(_rng)
+	last_measured = []
 	return headlines
 
 

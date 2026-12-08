@@ -77,6 +77,28 @@ func _initialize() -> void:
 	fit.record_run(good)
 	failures += _check(fit.pending.goal_met, "a mix that fits can meet the goal")
 
+	# Hidden flaws: the estimate can't see them, the measured shape can.
+	var lv := {"web": 10, "code": 0, "papers": 0, "books": 0, "chats": 0, "synthetic": 0}
+	var raw := {"copies": false, "toxic": false}
+	var est := DataMix.estimate(lv, raw)
+	failures += _check(DataMix.truth(lv, raw, {"web": "skewed"})[0] < est[0] - 0.4, "a skewed source teaches its best skill far less")
+	failures += _check(DataMix.truth(lv, raw, {"web": "toxic"})[4] < est[4] and DataMix.truth(lv, {"toxic": true}, {"web": "toxic"})[4] > est[4], "the toxic filter undoes a toxic source")
+	failures += _check(DataMix.truth(lv, raw, {"web": "dupes"})[0] < est[0] and DataMix.truth(lv, {"copies": true}, {"web": "dupes"}) == est, "removing copies undoes a duplicated source")
+	failures += _check(DataMix.quality(4.0, 4.0) == 1.0 and DataMix.quality(NAN, 4.0) == 0.0 and DataMix.quality(4.24, 4.0) < 0.9, "quality falls with val over the best possible")
+	var ev := CycleState.new(6)
+	failures += _check(ev.flaws.size() == DataMix.FLAWED, "each mission's sources hide flaws")
+	ev.flaws = {"web": "skewed", "chats": "toxic"}
+	ev.mix = {"tokens": 3e8, "dedup": 0.9, "match": 90, "levels": lv, "filters": raw}
+	var perfect := good.duplicate()
+	perfect.val_loss = perfect.best_possible
+	ev.record_run(perfect)
+	failures += _check(ev.pending.measured[0] < ev.pending.estimate[0] - 0.3 and ev.pending.match < 90 and ev.last_measured == ev.pending.measured, "the eval measures the flaw the mixer didn't show")
+	ev.decide(false)
+	failures += _check(ev.flaws == {"web": "skewed", "chats": "toxic"} and not ev.last_measured.is_empty(), "a retry keeps the flaws and shows last run's shape")
+	ev.record_run(perfect)
+	ev.decide(true)
+	failures += _check(ev.flaws != {"web": "skewed", "chats": "toxic"} and ev.last_measured.is_empty(), "a new mission draws new flaws")
+
 	print("test_cycle_state: %s" % ("OK" if failures == 0 else "%d FAILED" % failures))
 	quit(1 if failures else 0)
 
